@@ -23,7 +23,7 @@ export class CodexSignIn{
  async start(){
   this.close();
   const child=spawn(this.cli.binary,["login"],{env:this.cli.env,cwd:this.cli.cwd,stdio:["ignore","pipe","pipe"]});
-  const pending={child,state:null,until:null};
+  const pending={child,state:null,until:null,diagnostic:null};
   pending.exited=new Promise(resolve=>{child.once("close",resolve);child.once("error",()=>resolve(null));});
   this.pending=pending;
   pending.exited.then(()=>{if(this.pending===pending)this.close();});
@@ -32,6 +32,9 @@ export class CodexSignIn{
    const done=value=>{clearTimeout(timer);resolve(value);};
    const read=chunk=>{
     if(output.length>16000)return;output+=chunk.toString();
+    // Classify CLI failures; never retain or return raw stderr or callback contents.
+    if(/Token exchange error:|token exchange failed/i.test(output))pending.diagnostic="OpenAI token exchange failed. Check container network and TLS trust, then start a fresh sign-in.";
+    if(/Persist error:|credentials could not be saved/i.test(output))pending.diagnostic="The CLI could not save the sign-in. Check its private data volume, then start again.";
     for(const [found] of output.matchAll(/https:\/\/[^\s\x1b]+(?=[\s\x1b])/g)){
      const u=URL.parse(found);if(u?.host===AUTH_HOST&&u.searchParams.get("state"))return done(u);
     }
@@ -71,7 +74,7 @@ export class CodexSignIn{
   clearTimeout(timer);
   if(this.pending===pending)this.close();
   const now=await this.status();
-  if(!now.signed_in)throw new BackendFailure("The sign-in did not finish. Start again.");
+  if(!now.signed_in)throw new BackendFailure(pending.diagnostic??"The sign-in did not finish. Start again.");
   return {signed_in:true,email:null,organization:null};
  }
  close(){

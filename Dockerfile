@@ -2,6 +2,9 @@
 ARG NODE_IMAGE=node:24-bookworm-slim
 FROM ${NODE_IMAGE}
 WORKDIR /app
+# Codex uses the operating-system trust store for the OAuth token exchange.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 COPY vendor/codex/package*.json /opt/codex-cli/
 RUN npm ci --prefix /opt/codex-cli --omit=dev --ignore-scripts --no-fund --no-audit \
     && ln -s /opt/codex-cli/node_modules/.bin/codex /usr/local/bin/codex \
@@ -14,7 +17,7 @@ RUN npm ci --prefix /opt/codex-cli --omit=dev --ignore-scripts --no-fund --no-au
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-fund --no-audit && npm cache clean --force
 COPY --chown=node:node src/ ./src/
-ENV NODE_ENV=production CODEX_HOME=/data/codex SESSIONS_DATA_DIR=/data
+ENV NODE_ENV=production CODEX_HOME=/data/codex SESSIONS_DATA_DIR=/data SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 USER node
 EXPOSE 8080 1456
 VOLUME ["/data"]

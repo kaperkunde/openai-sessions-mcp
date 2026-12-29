@@ -44,6 +44,7 @@ jobs:
           curl -fsS "http://$endpoint/health" | jq -e '.status == "ok"'
           test "$(docker exec "$cid" id -u)" != 0
           test "$(docker exec "$cid" codex --version)" = "codex-cli 0.180.0"
+          docker exec "$cid" test -s /etc/ssl/certs/ca-certificates.crt
           test "$(curl -s -o /dev/null -w '%{http_code}' "http://$endpoint/auth/status")" = 401
           curl -fsS -H "Authorization: Bearer $token" "http://$endpoint/auth/status" |
             jq -e '.state == "not_signed_in" and .mode == "chatgpt-oauth"'
