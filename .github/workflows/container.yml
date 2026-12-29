@@ -18,13 +18,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          digest="$(docker buildx imagetools inspect node:22-bookworm-slim | awk '/^Digest:/{if(!printed){print $2; printed=1}}')"
+          digest="$(docker buildx imagetools inspect node:24-bookworm-slim | awk '/^Digest:/{if(!printed){print $2; printed=1}}')"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "node_image=node@$digest" >> "$GITHUB_OUTPUT"
       - name: Fixture tests on the packaged Node runtime
         env:
           NODE_IMAGE: ${{ steps.base.outputs.node_image }}
-        run: docker run --rm -v "$PWD:/app:ro" -w /app "$NODE_IMAGE" npm test
+        run: docker run --rm -v "$PWD:/src:ro" "$NODE_IMAGE" sh -ec 'cp -r /src /tmp/app && cd /tmp/app && npm ci --ignore-scripts --no-fund --no-audit && npm test' 
       - name: Build and verify real container entrypoint (no credentials or Cloud calls)
         env:
           NODE_IMAGE: ${{ steps.base.outputs.node_image }}
@@ -47,6 +47,10 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' "http://$endpoint/auth/status")" = 401
           curl -fsS -H "Authorization: Bearer $token" "http://$endpoint/auth/status" |
             jq -e '.state == "not_signed_in" and .mode == "chatgpt-oauth"'
+          init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d "$init" "http://$endpoint/mcp")" = 401
+          curl -fsS -X POST "http://$endpoint/mcp" -H "Authorization: Bearer $token" \
+            -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$init" | grep -q codex_cloud
           curl -fsS "http://$endpoint/openapi.json" | jq -e '.paths["/a2a"].post.operationId == "a2a_call"'
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -70,6 +74,8 @@ jobs:
           docker build --build-arg "NODE_IMAGE=$NODE_IMAGE" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$ref" .
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$ref"
+          docker tag "$ref" "$image:latest"
+          docker push "$image:latest"
           digest="$(docker buildx imagetools inspect "$ref" | awk '/^Digest:/{if(!printed){print $2; printed=1}}')"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "Deploy immutable image: \`$image@$digest\`" >> "$GITHUB_STEP_SUMMARY"

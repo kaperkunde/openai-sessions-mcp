@@ -18,6 +18,8 @@ export function setup(env=process.env) {
   config={environments:env.SESSIONS_ENVIRONMENTS_JSON?JSON.parse(env.SESSIONS_ENVIRONMENTS_JSON):[]};
   writeFileSync(configPath,JSON.stringify(config,null,2)+"\n",{flag:"wx",mode:0o600});
  }
+ // A list set on the service (PCP's page) is the owner's latest word: it wins.
+ if(env.SESSIONS_ENVIRONMENTS_JSON)config.environments=JSON.parse(env.SESSIONS_ENVIRONMENTS_JSON);
  if(!Array.isArray(config.environments))throw Error("Config requires an environments array");
  // The network bind is internal to the container; host publish MUST be loopback.
  const port=Number(env.SESSIONS_PORT??8080);
@@ -28,9 +30,10 @@ export function setup(env=process.env) {
   port,host:env.SESSIONS_BIND??"0.0.0.0",allowRemote:true,
   publicUrl:env.SESSIONS_PUBLIC_URL??"http://127.0.0.1:"+port+"/a2a"};
 }
-if(!process.env.A2A_TOKEN||process.env.A2A_TOKEN.length<32){
+const token=process.env.MCP_AUTH_TOKEN||process.env.A2A_TOKEN;
+if(!token||token.length<32){
  console.error("Set an independently generated transport bearer (at least 32 characters).");
  process.exit(1);
 }
-try{serve(setup(),process.env.A2A_TOKEN);}
+try{serve(setup(),token);}
 catch{console.error("Session service startup failed; check the private data volume, environment mapping and transport settings.");process.exit(1);}

@@ -3,7 +3,15 @@ import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
 export const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export class CliFailure extends Error {
-  constructor(kind, message, uncertain = false, threadId = null) { super(message); this.kind=kind; this.uncertain=uncertain; this.threadId=threadId; }
+  constructor(kind, message, uncertain = false, threadId = null, need = null) { super(message); this.kind=kind; this.uncertain=uncertain; this.threadId=threadId; this.need=need; }
+}
+// What a native stop waits on. The CLI only says so in words: a line that names
+// an approval or permission is a permission prompt, one that names only input,
+// an answer or a question is a question. Null when the line is no native stop.
+export function nativeNeed(stderr) {
+  const line=stderr.split("\n").find(l=>/(?:needs|requires|waiting for|awaiting) (?:your |a |an )?(?:human |user )?(?:approval|input|permission|answer|reply)|(?:approval|input|permission|an answer)(?: is)? required/i.test(l));
+  if (!line) return null;
+  return /approval|permission/i.test(line) ? "permission" : "question";
 }
 export function cloudCommand({environmentId, threadId}) {
   if (threadId) {
@@ -70,7 +78,8 @@ export class CloudCli {
         const nativeId=stderr.match(/Cloud thread ([0-9a-f-]{36})/i)?.[1];
         const threadId=THREAD_ID.test(nativeId)?nativeId:null;
         if(/check cloud thread .*before retrying submission/i.test(stderr))return finish(new CliFailure("uncertain","Cloud submission outcome is uncertain; inspect the native thread before retrying.",true,threadId));
-        if(/(?:needs|requires|waiting for|awaiting) (?:human |user )?(?:approval|input|permission)|(?:approval|input)(?: is)? required/i.test(stderr))return finish(new CliFailure("input","Codex Cloud requires your input or approval. Continue in the native Codex Cloud UI; this provider cannot answer it.",true,threadId));
+        const need=nativeNeed(stderr);
+        if(need)return finish(new CliFailure("input","Codex Cloud requires your input or approval. Continue in the native Codex Cloud UI; this provider cannot answer it.",true,threadId,need));
         if(callbackFailed||malformed)return finish(new CliFailure("uncertain","Cloud event stream could not be processed completely; inspect the native thread.",true));
         if(code!==0)return finish(new CliFailure("uncertain","Codex Cloud command failed after launch; work may have been submitted. Inspect the native thread before retrying.",true));
         finish(null,{exitCode:code});

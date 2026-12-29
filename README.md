@@ -1,21 +1,56 @@
-# OpenAI sessions provider — local draft
+# OpenAI sessions provider
 
-A provider-neutral coding sessions gateway with an OpenAI **managed Codex
-Cloud** backend. It models the existing
-[A2A coding sessions v1 extension](https://github.com/kaperkunde/claude-sessions-mcp/blob/main/docs/a2a-coding-sessions-v1.md)
-and serves A2A 1.0 JSON-RPC at /a2a plus an agent card at
-/.well-known/agent-card.json.
+An [Agent Sessions](https://github.com/kaperkunde/common-public/tree/main/packages/agent-sessions)
+provider with an OpenAI **managed Codex Cloud** backend, using the shared
+Agent Sessions 0.2.0 library. It serves:
 
-**Status:** packaged prototype, exercised against injectable fake CLI,
-subprocess fixtures and the container's Node entrypoint. No Cloud session has been created or resumed, no user
-credential was accessed, no API key or billable Platform request was used,
-and no remote repository was created. Native compatibility and usage on a
-Business workspace remain smoke-test prerequisites. Do not deploy unchanged as
-a public or multi-tenant service.
+- **MCP** (Streamable HTTP) at `/mcp`, the way PCP and Kaido use it: one tool
+  per job, so reads and writes are gated apart.
+- **A2A 1.0** JSON-RPC at `/a2a`, with the
+  coding sessions v1 extension (`urn:kaperkunde:a2a:coding-sessions:v1`)
+  and an agent card at `/.well-known/agent-card.json`.
+
+Both are behind the same bearer token and share one session store.
+
+## MCP tools
+
+| Tool | Tier | What Codex does |
+| --- | --- | --- |
+| `provider_info` | read | `codex_cloud`; capabilities `environments`, `signin`; `extra_repos` limit 0 |
+| `list_sessions` | read | Only sessions started through this service |
+| `get_session` | read | Last observed, not a live Cloud poll |
+| `session_status` | read | State, events and replies of those sessions |
+| `list_environments` | read | The operator's saved environments, each `owner/name@branch` |
+| `login_status` | read | Whether the CLI's ChatGPT login is there |
+| `start_session` | write | One repository, in a saved environment; `connectors` only `false` |
+| `send_message` | write | Only once the previous turn is confirmed complete |
+| `interrupt_session` | write | Always `acknowledged: false`: Codex Cloud cannot cancel |
+| `login_start` | write | Starts `codex login` and answers its address |
+| `login_finish` | write | Takes the address the browser ended on |
+
+A native prompt ends the CLI's turn: the state is `needs_answer` for a
+question and `needs_permission` for an approval (read from the CLI's words,
+which have not been checked against a real Cloud prompt), with a
+`pending_note`. Nothing is answered from here.
+
+## Signing in
+
+In PCP, the service's sign-in page runs `login_start` and `login_finish`
+([docs/pcp-service.yaml](docs/pcp-service.yaml)). ChatGPT redirects to
+`http://localhost:1455/auth/callback`, which the owner's browser cannot reach:
+the owner copies that address and pastes it, and the service hands it to the
+waiting CLI on the container's own loopback. This has been tested against a
+fake CLI only. The SSH port-forward below is the fallback.
+
+**Status:** the shared protocol conformance tests, MCP transport, subprocess
+fixtures and container entrypoint are covered. Live managed Cloud start/resume
+and native prompts still need verification on a signed-in Business workspace.
+No Platform API requests or API-key fallback are used. This is a private,
+single-operator service even though the source and build can be published.
 
 ## Runtime and billing boundary
 
-Node 22+; no npm dependencies. Requires the official Codex CLI **0.180.0** (or
+Node 24+. Requires the official Codex CLI **0.180.0** (or
 a verified compatible version), a separate authorized ChatGPT login in a
 dedicated CODEX_HOME, and an operator-verified mapping of saved Cloud
 environments to repositories and branches.
@@ -59,7 +94,7 @@ for local app-server access (not assumed to support Cloud lifecycle) and
    the service is permitted to use. Copy config.example.json into a private
    config.local.json and replace placeholders.
 3. Set SESSIONS_CONFIG=/absolute/path/config.local.json and
-   A2A_TOKEN from a secure secret source, then npm start. Bind loopback
+   MCP_AUTH_TOKEN (or the older A2A_TOKEN) from a secure secret source, then npm start. Bind loopback
    by default. An authenticated trusted gateway and TLS would be needed for
    remote use. One process controls one state file; no concurrent writers.
 4. Fetch agent card without credentials; all POSTs to /a2a require
@@ -75,7 +110,7 @@ for local app-server access (not assumed to support Cloud lifecycle) and
           "role": "ROLE_USER",
           "parts": [{"text": "Read the README and summarize it without making edits."}],
           "metadata": {
-            "https://github.com/kaperkunde/claude-sessions-mcp/blob/main/docs/a2a-coding-sessions-v1.md": {
+            "urn:kaperkunde:a2a:coding-sessions:v1": {
               "repo": "owner/repo",
               "branch": "main",
               "environmentId": "saved_cloud_environment_id"
@@ -95,7 +130,7 @@ submitting; sign in using the approved workspace then resend.
 
 ## Bazzite container packaging
 
-The private repository's CI runs fixtures and verifies the real nonroot
+The repository's CI runs fixtures and verifies the real nonroot
 container entrypoint before publishing a commit-tagged GHCR image. Deploy the
 published **digest**, not a mutable tag. It bundles official CLI 0.180.0 via
 an integrity-locked npm dependency, and runs as the nonroot `node` user.
@@ -113,22 +148,18 @@ PCP service proposal:
   service deliberately listens on its container interface to support this
   loopback publish. Never publish to a LAN/public address. Optional
   `SESSIONS_PUBLIC_URL` configures the A2A agent card's actual private URL.
-- Container port **1456/TCP**, also publish to **127.0.0.1 only**. This is
-  a dedicated temporary callback forwarder, inactive except when the
-  operator runs the login helper. It relays raw TCP to the CLI's actual
-  loopback OAuth callback on container port 1455 and logs no traffic.
-- Set `A2A_TOKEN` to an independently generated PCP-managed transport
-  bearer (at least 32 characters). It is **not** an OpenAI credential.
-  Register the OpenAPI adapter from `/openapi.json` with that bearer;
-  `/auth/status` gives only redacted status. `/a2a` and the standard agent
-  card remain the common coding-session interface for provider-aware clients.
-- Optional initial `SESSIONS_ENVIRONMENTS_JSON` is a nonsecret JSON array,
-  e.g. `[{"id":"saved_cloud_environment_id","repo":"owner/repo","branch":"main"}]`.
-  If omitted, the service starts with an empty allowlist; no work may
-  submit until the operator configures a verified mapping. The initial
-  setting is copied into `/data/config.json` only if absent. Subsequent
-  mapping edits are explicit operator changes to that file followed by
-  a restart (do not simultaneously edit task state or CLI auth).
+- Container port **1456/TCP** is needed only for the fallback sign-in below:
+  a temporary callback forwarder to the CLI's loopback OAuth callback on 1455,
+  inactive except while the operator runs the login helper; publish it to
+  **127.0.0.1 only**. It logs no traffic.
+- Set `MCP_AUTH_TOKEN` (or `A2A_TOKEN`) to an independently generated
+  PCP-managed transport bearer (at least 32 characters). It is **not** an
+  OpenAI credential. PCP registers `/mcp` with it. `/openapi.json` (A2A as one
+  API operation) and `/auth/status` remain for older setups.
+- `SESSIONS_ENVIRONMENTS_JSON` is a nonsecret JSON array, e.g.
+  `[{"id":"saved_cloud_environment_id","repo":"owner/repo","branch":"main"}]`.
+  When set, it is the allowlist; otherwise `/data/config.json` is (empty at
+  first: no work can be submitted until a verified mapping is configured).
 - The service is single-instance (one writer). Keep its volume through
   image upgrades. An ordinary OpenAI sign-in persists across restarts.
 
@@ -155,8 +186,9 @@ workspace, and finish sign-in. The browser's localhost:1455 callback
 travels via SSH to the temporary container relay and the CLI itself.
 The login helper exits and closes the relay when the CLI returns. Close
 the SSH connection when done; leave the service and its named volume up.
-No callback URL, auth file, token value, or user credential goes into chat,
-PCP tool arguments, the model context, or a public callback endpoint.
+Never send a callback URL, auth file, token value or credential in chat or to
+an assistant. For PCP sign-in, paste the callback directly into the owner-only
+external PCP sign-in screen; the SSH fallback does not require pasting it.
 The host/operator can check login state from the dedicated volume with:
 
 ```sh
@@ -170,23 +202,13 @@ Business workspace spending controls and use one harmless managed Cloud
 task in a chosen saved environment. A normal subsequent CLI invocation
 can refresh its own OAuth login. Never fall back to API key or local exec.
 
-## Capability matrix / limitations
+## Limitations
 
-| Operation | Draft support |
-| --- | --- |
-| A2A SendMessage / GetTask / ListTasks | Yes, locally tracked |
-| SendStreamingMessage / SubscribeToTask | Yes, SSE of provider-observed events while CLI attached |
-| sessions/list / get / status | Yes, only provider-tracked sessions and last-observed local events |
-| environments/list | Yes, operator-configured allowlist, not live Cloud inventory |
-| environments/get / create / update / requirements | Unsupported: no documented Cloud CLI operations discovered |
-| usage/get | Unsupported; usage/rate-limit capacity explicitly unknown |
-| CancelTask / sessions/interrupt | Unsupported; local process termination is not Cloud cancellation |
-| Native prompt answers / side ask / commands / archive / rename / addRepos | Unsupported |
-
-Only supported extension methods appear in the agent card; unsupported
-methods return JSON-RPC method-not-found. No fake live status, usage values,
-or environment changes are advertised. Adapter is injectable (CloudCli in
-src/cli.mjs) for future fully documented transport implementation.
+No prompt answering, side questions, archive, rename, compact, commands,
+models or usage: Codex Cloud's CLI offers none of them, so the tools are not
+served and the A2A methods answer method-not-found. Environments cannot be
+read or changed. Sessions and events are only what this service observed
+while the CLI was attached.
 
 ### Environment provisioning design
 
@@ -225,7 +247,8 @@ the generic Codex Cloud address and exact thread ID are given separately.
 
 ## Verification
 
-Run npm test. It exercises both direct injected fake CLI and a fixture
+Run npm ci, then npm test. It runs the Agent Sessions conformance suite over a
+fake Codex CLI, the MCP door and the sign-in, and exercises both direct injected fake CLI and a fixture
 executable through actual subprocess/JSONL/stdin, auth gating and deduplication,
 A2A HTTP/SSE/status, start/resume, sign-in retry, uncertain submission,
 native approval, missing reply and restart behavior. No network request is
@@ -250,9 +273,8 @@ made other than a loopback test HTTP server.
 - Establish whether documented account/rate-limit methods can see managed
   Cloud usage on the same workspace (versus local app-server usage). Until
   verified, do not advertise usage or build billing/routing logic.
-- Only after these tests, add provider registry integration and deployment
-  configuration, and create/push a separate remote repo with explicit
-  user approval.
+- After these tests, mark the live provider verified and enable authorized
+  workload routing. Do not claim unsupported capabilities.
 
 ## Auth follow-up: workspace personal access token research (not tested)
 

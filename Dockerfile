@@ -1,5 +1,5 @@
 # CI resolves this base to its immutable digest; use NODE_IMAGE=...@sha256:...
-ARG NODE_IMAGE=node:22-bookworm-slim
+ARG NODE_IMAGE=node:24-bookworm-slim
 FROM ${NODE_IMAGE}
 WORKDIR /app
 COPY vendor/codex/package*.json /opt/codex-cli/
@@ -11,6 +11,8 @@ RUN npm ci --prefix /opt/codex-cli --omit=dev --ignore-scripts --no-fund --no-au
     && touch /data/.volume \
     && chown -R node:node /data \
     && npm cache clean --force
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-fund --no-audit && npm cache clean --force
 COPY --chown=node:node src/ ./src/
 ENV NODE_ENV=production CODEX_HOME=/data/codex SESSIONS_DATA_DIR=/data
 USER node

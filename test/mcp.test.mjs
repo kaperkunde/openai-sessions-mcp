@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import {chmod,copyFile,mkdtemp,rm,writeFile} from "node:fs/promises";
+import {createServer as tcp} from "node:net";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {Client,StreamableHTTPClientTransport} from "@modelcontextprotocol/client";
+import {test} from "vitest";
+import {codexBackend} from "../src/backend.mjs";
+import {CliFailure,CloudCli,nativeNeed} from "../src/cli.mjs";
+import {Provider} from "../src/provider.mjs";
+import {createServer} from "../src/server.mjs";
+import {CodexSignIn} from "../src/signin.mjs";
+
+const environments=[{id:"saved_test",repo:"owner/repo",branch:"main"}];
+const thread="11111111-2222-4333-8444-555555555555";
+/** A Cloud turn that ends as `next` says: a reply, a failure, or nothing yet. */
+class Fake{
+ signedIn=true;next="reply";calls=[];
+ async auth(){if(!this.signedIn)throw new CliFailure("auth","signed out");}
+ async run(spec,emit){
+  this.calls.push(spec);
+  if(this.next==="before-id")throw new CliFailure("uncertain","transport",true);
+  emit({type:"thread.started",thread_id:thread});
+  if(this.next==="hang")return new Promise(()=>{});
+  if(this.next==="question"||this.next==="permission")throw new CliFailure("input","native",true,null,this.next);
+  emit({type:"item.completed",item:{type:"agent_message",id:"a",text:"Done: "+spec.prompt}});
+  emit({type:"turn.completed"});
+ }
+}
+async function connected(cli){
+ const provider=new Provider({cli,environments});
+ const server=createServer({provider,token:"test-token",publicUrl:"http://example.test/a2a"});
+ await new Promise(r=>server.listen(0,"127.0.0.1",r));
+ const url=new URL("http://127.0.0.1:"+server.address().port+"/mcp");
+ const client=new Client({name:"test",version:"1"});
+ await client.connect(new StreamableHTTPClientTransport(url,{requestInit:{headers:{authorization:"Bearer test-token"}}}));
+ const call=(name,args={})=>client.callTool({name,arguments:args});
+ const ok=async(name,args)=>{const r=await call(name,args);assert.ok(!r.isError,r.content[0].text);return r.structuredContent;};
+ const code=r=>r._meta?.["gg.pcp/error"]?.code;
+ return {url,client,call,ok,code,async close(){await client.close();await new Promise(r=>{server.close(r);server.closeAllConnections();});}};
+}
+
+test("/mcp needs the bearer and serves only what Codex has, reads apart from writes",async()=>{
+ const m=await connected(new Fake());
+ try{
+  assert.equal((await fetch(m.url,{method:"POST",body:"{}"})).status,401);
+  const {tools}=await m.client.listTools();
+  assert.deepEqual(tools.map(t=>[t.name,t.annotations.readOnlyHint]),[
+   ["provider_info",true],["list_sessions",true],["get_session",true],["session_status",true],
+   ["start_session",false],["send_message",false],["interrupt_session",false],
+   ["list_environments",true],["login_status",true],["login_start",false],["login_finish",false],
+  ]);
+  assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","signin"]);
+  assert.deepEqual((await m.ok("list_environments")).environments,[{id:"saved_test",name:"owner/repo@main",kind:"codex_cloud"}]);
+ }finally{await m.close();}
+});
+
+test("a start takes what Kaido sends; it, a follow-up and the views share the store",async()=>{
+ const cli=new Fake(),m=await connected(cli);
+ try{
+  const started=await m.ok("start_session",{repo:"owner/repo",task:"hello",connectors:false,extra_repos:[]});
+  assert.deepEqual([started.repos,started.connectors,started.launch_id,started.routine_id],[["owner/repo"],[],null,null]);
+  const session_id=started.session_id;
+  await m.ok("send_message",{session_id,message:"again"});
+  const status=await m.ok("session_status",{session_id:thread,messages:1});
+  assert.deepEqual([status.session.id,status.state,status.messages[0].text],[session_id,"waiting","Done: again"]);
+  assert.equal(cli.calls[1].threadId,thread);
+  const older=await m.ok("session_status",{session_id,events:2});
+  assert.equal((await m.ok("session_status",{session_id,events:2,cursor:older.next_cursor})).recent[0].seq,older.recent[1].seq-1);
+  const {session}=await m.ok("get_session",{session_id});
+  assert.deepEqual([session.native_id,session.environment_kind,session.usage],[thread,"codex_cloud",null]);
+  for(const asked of [{connectors:true},{extra_repos:["owner/other"]}])
+   assert.equal((await m.call("start_session",{repo:"owner/repo",task:"x",...asked})).isError,true);
+  assert.equal(m.code(await m.call("start_session",{repo:"owner/unlisted",task:"x"})),"refused");
+  assert.equal(cli.calls.length,2);
+ }finally{await m.close();}
+});
+
+test("interrupt is never acknowledged, and a busy session takes no message",async()=>{
+ const cli=new Fake();cli.next="hang";const m=await connected(cli);
+ try{
+  const {session_id}=await m.ok("start_session",{repo:"owner/repo",task:"long"});
+  assert.deepEqual(await m.ok("interrupt_session",{session_id}),{sent:true,acknowledged:false});
+  const status=await m.ok("session_status",{session_id});
+  assert.equal(status.state,"working");assert.match(status.pending_note,/cannot cancel/);
+  assert.equal(m.code(await m.call("send_message",{session_id,message:"stop",interrupt_first:true})),"refused");
+  assert.equal(cli.calls.length,1);
+ }finally{await m.close();}
+});
+
+test("a question is needs_answer, an approval needs_permission",async()=>{
+ const cli=new Fake(),m=await connected(cli);
+ try{
+  for(const [next,state] of [["question","needs_answer"],["permission","needs_permission"]]){
+   cli.next=next;
+   const {session_id,note}=await m.ok("start_session",{repo:"owner/repo",task:"ask"});
+   const status=await m.ok("session_status",{session_id});
+   assert.deepEqual([status.state,status.pending_question,status.pending_permission],[state,null,null]);
+   assert.match(status.pending_note,/Codex cloud/);assert.equal(note,status.pending_note);
+  }
+  assert.equal(nativeNeed("Cloud thread x is waiting for approval or user input."),"permission");
+  assert.equal(nativeNeed("Cloud thread x is waiting for your answer."),"question");
+  assert.equal(nativeNeed("Cloud thread x requires user input."),"question");
+  assert.equal(nativeNeed("Cloud thread x failed."),null);
+ }finally{await m.close();}
+});
+
+test("signed out refuses before anything is recorded; an ambiguous start names its session",async()=>{
+ const cli=new Fake(),m=await connected(cli);
+ try{
+  cli.signedIn=false;
+  assert.equal(m.code(await m.call("start_session",{repo:"owner/repo",task:"x"})),"signed_out");
+  assert.deepEqual((await m.ok("list_sessions")).sessions,[]);
+  assert.equal((await m.ok("login_status")).signed_in,false);
+  cli.signedIn=true;cli.next="before-id";
+  const failed=await m.call("start_session",{repo:"owner/repo",task:"x"});
+  const [session]=(await m.ok("list_sessions")).sessions;
+  assert.equal(m.code(failed),"backend");
+  assert.ok(failed.content[0].text.startsWith("Session "+session.id+" started"));
+  assert.equal(cli.calls.length,1);
+ }finally{await m.close();}
+});
+
+test("a slow submission answers with a note instead of blocking",async()=>{
+ const cli={async auth(){},run:()=>new Promise(()=>{})};
+ const backend=codexBackend(new Provider({cli,environments}),{startWaitMs:10});
+ const started=await backend.start({repos:[{repo:"owner/repo",branch:"main"}],task:"t",title:"t"});
+ assert.match(started.note,/do not send it again/);
+});
+
+test("the sign-in drives codex login, and takes only its own pasted address",async()=>{
+ const home=await mkdtemp(join(tmpdir(),"codex-login-"));
+ const free=tcp();await new Promise(r=>free.listen(0,"127.0.0.1",r));const {port}=free.address();await new Promise(r=>free.close(r));
+ const binary=join(home,"codex");
+ await copyFile(new URL("./fake-codex-login.mjs.fixture",import.meta.url),binary);await chmod(binary,0o700);
+ await writeFile(join(home,"port"),String(port));
+ const signin=new CodexSignIn({cli:new CloudCli({binary,codexHome:home}),port});
+ const callback=(code,state="fixture-state")=>`http://localhost:${port}/auth/callback?code=${code}&state=${state}`;
+ try{
+  await assert.rejects(signin.finish(callback("good-code")),/No sign-in is waiting/);
+  assert.equal((await signin.status()).state,"signed_out");
+  const started=await signin.start();
+  assert.match(started.url,/^https:\/\/auth\.openai\.com\/oauth\/authorize\?/);
+  assert.equal((await signin.status()).login_pending,true);
+  // PCP shows next to the owner: one line, at most 500 characters.
+  assert.match(started.next,/^Sign in [^\n]*copy that whole address[^\n]*$/);assert.ok(started.next.length<=500);
+  for(const wrong of ["good-code",callback("good-code","other"),`http://example.com:${port}/auth/callback?state=fixture-state`,`http://localhost:1/auth/callback?state=fixture-state`,`http://localhost:${port}/shutdown?state=fixture-state`])
+   await assert.rejects(signin.finish(wrong),/address|sign-in/);
+  await assert.rejects(signin.finish(callback("bad-code")),e=>/did not take/.test(e.message)&&!e.message.includes("bad-code"));
+  await signin.start();
+  assert.deepEqual(await signin.finish(` ${callback("good-code")} `),{signed_in:true,email:null,organization:null});
+  assert.equal((await signin.status()).login_pending,false);
+ }finally{signin.close();await rm(home,{recursive:true,force:true});}
+});

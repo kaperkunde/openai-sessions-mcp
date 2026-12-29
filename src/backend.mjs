@@ -1,0 +1,77 @@
+// The Agent Sessions provider seam over the Codex Cloud provider: only what
+// Codex has. No prompts (the CLI cannot answer them), side questions, archive,
+// rename, models, usage, priority, connectors or extra repositories.
+import {randomUUID} from "node:crypto";
+import {BackendFailure,markStarted,Refusal,SignedOut} from "@kaperkunde/agent-sessions";
+import {CODEX_URL,LIST_NOTE,S,VERSION} from "./provider.mjs";
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** startWaitMs: how long a start or send waits for Cloud's first word. */
+export function codexBackend(provider,{signin,startWaitMs=60000}={}){
+ /** Refused before anything is recorded or submitted. */
+ async function signedIn(){
+  try{await provider.cli.auth();}
+  catch(e){
+   if(e?.kind==="auth")throw new SignedOut("Codex cloud is signed out: sign in on the service's sign-in page in PCP. Nothing was submitted.");
+   throw new BackendFailure("Could not verify the ChatGPT login. Nothing was submitted.");
+  }
+ }
+ /** Waits until Cloud took the turn; throws what went wrong before that. */
+ async function submitted(s,t,started){
+  let timer;
+  const late=await Promise.race([started.then(()=>false),new Promise(r=>{timer=setTimeout(()=>r(true),startWaitMs);})]);
+  clearTimeout(timer);
+  if(late)return "Codex cloud has not confirmed the submission yet: read session_status, and do not send it again.";
+  if(t.wait==="auth")throw new SignedOut("Codex cloud is signed out. Nothing was submitted.");
+  if(t.status.state===S.FAILED)throw new BackendFailure("Could not verify the ChatGPT login. Nothing was submitted.");
+  if(t.wait==="uncertain")throw new BackendFailure("Cloud submission could not be confirmed. It may have been submitted: inspect Codex cloud, and do not send it again.");
+  return provider.pendingNote(s);
+ }
+ const backend={
+  provider:{kind:"codex_cloud",name:"Codex cloud",version:VERSION},
+  limits:{extra_repos:0},
+  notes:{
+   start_session:"Codex runs only in the saved environments the operator listed, each bound to one repository and branch (list_environments).",
+   send_message:"Codex cloud takes a message only once the previous turn is confirmed complete.",
+   interrupt_session:"Codex cloud cannot cancel a turn: it answers acknowledged: false and the turn goes on; stop it in Codex cloud.",
+  },
+  sessionId(value){
+   const v=String(value).trim();
+   if(!UUID.test(v))throw new Refusal("That is not a session id: pass an id list_sessions or start_session gave.");
+   return provider.find(v)?.id??v;
+  },
+  async list(limit){return {sessions:provider.newest(limit).map(s=>provider.listed(s)),note:LIST_NOTE};},
+  async get(id){const s=provider.session(id);return {session:provider.detail(s),waiting:{note:provider.pendingNote(s)}};},
+  async status(id,query){
+   const s=provider.session(id),r=provider.read(s,query);
+   return {session:provider.basics(s),state:provider.state(s),recent:r.recent,nextCursor:r.nextCursor,messages:r.messages,messagesNote:null,lastEventAt:r.lastEventAt,waiting:{note:provider.pendingNote(s)}};
+  },
+  async send(id,message){
+   const s=provider.session(id);
+   let why=provider.blocked(s);if(why)throw new Refusal(why);
+   await signedIn();
+   // Checked again: another message may have gone in while the login was checked.
+   why=provider.blocked(s);if(why)throw new Refusal(why);
+   const t=provider.newTask(s,message,randomUUID());
+   await submitted(s,t,provider.launch(s,t));
+  },
+  async interrupt(id){return provider.interrupt(provider.session(id));},
+  async start(spec){
+   const [{repo,branch}]=spec.repos;
+   const env=provider.env({repo,branch,environmentId:spec.environmentId});
+   await signedIn();
+   const s=provider.create(env,spec.title),t=provider.newTask(s,spec.task,randomUUID());
+   let note;
+   try{note=await submitted(s,t,provider.launch(s,t));}
+   catch(e){
+    // Signed out, or a login that could not be checked: nothing was submitted.
+    if(t.wait==="auth"||t.status.state===S.FAILED)throw e;
+    throw markStarted(e,s.id);
+   }
+   return {sessionId:s.id,url:CODEX_URL,title:s.title,environmentId:env.id,launchId:null,repos:[env.repo],connectors:[],listed:true,note};
+  },
+  environments:{async list(limit){return provider.environmentList(limit);}},
+ };
+ if(signin)backend.signin=signin;
+ return backend;
+}

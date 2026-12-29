@@ -9,3 +9,4 @@ auth.json
 **/auth.json
 **/.codex
 test
+vitest.config.mjs

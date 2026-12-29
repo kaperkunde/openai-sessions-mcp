@@ -1,4 +1,4 @@
-import test from "node:test";
+import {test} from "vitest";
 import assert from "node:assert/strict";
 import {Provider,Store,URI} from "../src/provider.mjs";
 import {CloudCli,CliFailure,cloudCommand,isolatedEnv} from "../src/cli.mjs";
@@ -32,13 +32,13 @@ test("start, resume same native thread, event status, task identity and idempote
  const cli=new Fake(),p=new Provider({cli,environments});
  let a=(await p.rpc("SendMessage",start())).task;
  assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(a.id,a.contextId+":0");
- assert.equal(a.metadata[URI].start.threadId,thread);assert.equal(a.artifacts[0].parts[0].text,"Done");
+ assert.equal(a.metadata[URI].start.nativeId,thread);assert.equal(a.artifacts[0].parts[0].text,"Done");
  assert.equal(a.history.filter(m=>m.role==="ROLE_AGENT").length,1);
  let duplicate=(await p.rpc("SendMessage",start())).task;
  assert.equal(duplicate.id,a.id);assert.equal(cli.calls.length,1);
  let b=(await p.rpc("SendMessage",message("m2","continue",{contextId:a.contextId}))).task;
  assert.equal(b.id,a.contextId+":3");assert.equal(cli.calls[1].threadId,thread);
- const observed=await p.rpc("sessions/status",{sessionId:a.contextId});assert.equal(observed.scope,"lastObserved");assert.equal(observed.state,"waiting");assert.equal(observed.session.id,a.contextId);assert.equal(observed.recent[0].kind,"result");assert.equal(observed.recent[0].seq,6);
+ const observed=await p.rpc("sessions/status",{sessionId:a.contextId});assert.equal(observed._meta["gg.pcp/codex"].freshness,"last_observed");assert.equal(observed.state,"waiting");assert.equal(observed.session.id,a.contextId);assert.equal(observed.recent[0].kind,"result");assert.equal(observed.recent[0].seq,6);
  assert.equal((await p.rpc("sessions/list",{limit:0})).sessions.length,0);
  assert.equal((await p.rpc("ListTasks",{contextId:a.contextId})).tasks.length,2);
 });
@@ -49,7 +49,7 @@ test("missing repo asks then uses exact allowlisted environment; unsupported fie
  let b=(await p.rpc("SendMessage",message("m2","owner/repo",{taskId:a.id}))).task;
  assert.equal(b.id,a.id);assert.equal(cli.calls[0].prompt,"original work");
  await assert.rejects(p.rpc("SendMessage",message("m3","task",{metadata:{[URI]:{repo:"owner/repo",branch:"other"}}})),/exact repository/);
- await assert.rejects(p.rpc("SendMessage",message("m4","task",{metadata:{[URI]:{repo:"owner/repo",connectors:false}}})),/connectors/);
+ await assert.rejects(p.rpc("SendMessage",message("m4","task",{metadata:{[URI]:{repo:"owner/repo",connectors:true}}})),/connectors/);
  assert.equal(cli.calls.length,1);
 });
 test("auth-required safely retries same request only after sign-in",async()=>{
@@ -84,7 +84,7 @@ test("HTTP agent card, authenticated A2A RPC endpoints, honest capabilities",asy
  const server=createServer({provider:p,token:"test-token",publicUrl:"http://example.test/a2a"});
  await new Promise(r=>server.listen(0,"127.0.0.1",r));const url="http://127.0.0.1:"+server.address().port;
  try{
-  const c=await (await fetch(url+"/.well-known/agent-card.json")).json();assert.deepEqual(c.capabilities.extensions[0].params.methods,["sessions/list","sessions/get","sessions/status","environments/list"]);assert.equal(c.capabilities.streaming,true);
+  const c=await (await fetch(url+"/.well-known/agent-card.json")).json();assert.deepEqual(c.capabilities.extensions[0].params.methods,["sessions/list","sessions/get","sessions/status","sessions/interrupt","environments/list"]);assert.equal(c.capabilities.streaming,true);
   const body=JSON.stringify({jsonrpc:"2.0",id:1,method:"SendMessage",params:start()});
   assert.equal((await fetch(url+"/a2a",{method:"POST",body})).status,401);
   const response=await (await fetch(url+"/a2a",{method:"POST",headers:{authorization:"Bearer test-token","a2a-version":"1.0"},body})).json();
@@ -105,8 +105,8 @@ test("process-level fake executable verifies JSONL, stdin, native handoff and un
   const p=new Provider({cli,environments});
   const a=(await p.rpc("SendMessage",start("real-fixture","hello"))).task;assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(a.artifacts[0].parts[0].text,"Result: hello");
   const b=(await p.rpc("SendMessage",message("r","resume",{contextId:a.contextId}))).task;assert.equal(b.artifacts[0].parts[0].text,"Result: resume");
-  const c=(await p.rpc("SendMessage",start("native-fixture","native"))).task;assert.equal(c.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(c.metadata[URI].start.threadId,thread);
-  const d=(await p.rpc("SendMessage",start("uncertain-fixture","uncertain"))).task;assert.equal(d.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(d.metadata[URI].start.threadId,thread);
+  const c=(await p.rpc("SendMessage",start("native-fixture","native"))).task;assert.equal(c.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(c.metadata[URI].start.nativeId,thread);
+  const d=(await p.rpc("SendMessage",start("uncertain-fixture","uncertain"))).task;assert.equal(d.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(d.metadata[URI].start.nativeId,thread);
   const e=(await p.rpc("SendMessage",start("bad-fixture","bad"))).task;assert.equal(e.status.state,"TASK_STATE_INPUT_REQUIRED");
  }finally{await fs.rm(directory,{recursive:true,force:true});}
 });
