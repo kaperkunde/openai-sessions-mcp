@@ -8,7 +8,7 @@ import {BackendFailure,Refusal} from "@kaperkunde/agent-sessions";
 
 const AUTH_HOST="auth.openai.com";
 const LOOPBACK=new Set(["localhost","127.0.0.1"]);
-const NEXT="Sign in there. The browser then shows a page on localhost that does not load: copy that page's whole address and paste it as the code.";
+const NEXT="Sign in on the page that opens. Your browser then lands on a localhost page that does not load: copy that whole address and paste it here as the code.";
 
 export class CodexSignIn{
  constructor({cli,port=1455,pendingMs=600000,urlWaitMs=15000,exitWaitMs=30000}){

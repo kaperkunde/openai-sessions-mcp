@@ -142,6 +142,8 @@ test("the sign-in drives codex login, and takes only its own pasted address",asy
   const started=await signin.start();
   assert.match(started.url,/^https:\/\/auth\.openai\.com\/oauth\/authorize\?/);
   assert.equal((await signin.status()).login_pending,true);
+  // PCP shows next to the owner: one line, at most 500 characters.
+  assert.match(started.next,/^Sign in [^\n]*copy that whole address[^\n]*$/);assert.ok(started.next.length<=500);
   for(const wrong of ["good-code",callback("good-code","other"),`http://example.com:${port}/auth/callback?state=fixture-state`,`http://localhost:1/auth/callback?state=fixture-state`,`http://localhost:${port}/shutdown?state=fixture-state`])
    await assert.rejects(signin.finish(wrong),/address|sign-in/);
   await assert.rejects(signin.finish(callback("bad-code")),e=>/did not take/.test(e.message)&&!e.message.includes("bad-code"));
