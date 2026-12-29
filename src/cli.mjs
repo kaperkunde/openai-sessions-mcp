@@ -1,0 +1,80 @@
+// Official managed Codex Cloud CLI (0.180.0). Never invoke local exec or a paid API key.
+import {spawn} from "node:child_process";
+import {createInterface} from "node:readline";
+export const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export class CliFailure extends Error {
+  constructor(kind, message, uncertain = false, threadId = null) { super(message); this.kind=kind; this.uncertain=uncertain; this.threadId=threadId; }
+}
+export function cloudCommand({environmentId, threadId}) {
+  if (threadId) {
+    if (!THREAD_ID.test(threadId)) throw new CliFailure("invalid", "Cloud resume requires a thread UUID");
+    return ["exec","resume","--cloud","--json",threadId,"-"];
+  }
+  if (typeof environmentId!=="string" || !/^[\w-]{1,200}$/.test(environmentId)) {
+    throw new CliFailure("invalid","An explicitly configured saved Cloud environment is required");
+  }
+  return ["exec","--cloud","--env",environmentId,"--json","-"];
+}
+export function isolatedEnv(source, codexHome) {
+  // Do not forward API keys, access/workload tokens, or arbitrary connector credentials.
+  const allowed=["PATH","HOME","USER","LANG","LC_ALL","LC_CTYPE","TZ","TMPDIR","SSL_CERT_FILE","SSL_CERT_DIR","SYSTEMROOT"];
+  const env=Object.fromEntries(allowed.filter(k=>typeof source[k]==="string").map(k=>[k,source[k]]));
+  if (!codexHome) throw new CliFailure("invalid","Dedicated CODEX_HOME is required");
+  env.CODEX_HOME=codexHome;
+  return env;
+}
+export class CloudCli {
+  constructor({binary="codex",codexHome,cwd,timeoutMs=3600000,env=process.env}) {
+    this.binary=binary; this.env=isolatedEnv(env,codexHome); this.cwd=cwd; this.timeoutMs=timeoutMs;
+  }
+  async auth() {
+    return await new Promise((resolve,reject)=>{
+      const p=spawn(this.binary,["login","status"],{env:this.env,cwd:this.cwd,stdio:["ignore","pipe","pipe"]});
+      let output="",done=false;
+      const timer=setTimeout(()=>{p.kill(); finish(new CliFailure("unavailable","Codex login status timed out"));},15000);
+      function finish(error,value){if(done)return;done=true;clearTimeout(timer);error?reject(error):resolve(value);}
+      p.on("error",()=>finish(new CliFailure("unavailable","Codex executable could not be started")));
+      for(const s of [p.stdout,p.stderr])s.on("data",b=>{if(output.length<8000)output+=b.toString();});
+      p.on("close",code=>{
+        // Explicit ChatGPT login only; never treat an API key or unknown output as plan-backed.
+        const chatgpt=code===0&&/^Logged in using ChatGPT\b/im.test(output);
+        if(!chatgpt)finish(new CliFailure("auth","Sign in to the authorized ChatGPT workspace using the dedicated Codex home. No work was submitted."));
+        else finish(null,true);
+      });
+    });
+  }
+  async run(spec,onEvent) {
+    const args=cloudCommand(spec);
+    return await new Promise((resolve,reject)=>{
+      const p=spawn(this.binary,args,{env:this.env,cwd:this.cwd,stdio:["pipe","pipe","pipe"]});
+      let done=false,stderr="",malformed=false,callbackFailed=false;
+      p.stderr.on("data",b=>{stderr=(stderr+b.toString()).slice(-8192);});
+      const lines=createInterface({input:p.stdout,crlfDelay:Infinity});
+      lines.on("line",line=>{
+        if(!line.trim()) return;
+        try{
+          if(line.length>2000000){malformed=true;return;}
+          const event=JSON.parse(line);
+          if(!event||typeof event.type!=="string"){malformed=true;return;}
+          onEvent(event);
+        }catch(e){if(e instanceof SyntaxError)malformed=true;else callbackFailed=true;}
+      });
+      const timer=setTimeout(()=>{p.kill();finish(new CliFailure("uncertain","Local wait timed out. The Cloud turn may still be running; inspect it in Codex Cloud before retrying.",true));},this.timeoutMs);
+      function finish(error,result){if(done)return;done=true;clearTimeout(timer);lines.close();error?reject(error):resolve(result);}
+      p.once("error",()=>finish(new CliFailure("unavailable","Codex executable could not be started")));
+      p.stdin.on("error",()=>{}); // EPIPE after a failed spawn/early remote rejection
+      p.stdin.end(spec.prompt);
+      p.once("close",code=>{
+        if(done)return;
+        // CLI PR #65586 exits on native approval/input and uncertain submission. Never forward raw stderr.
+        const nativeId=stderr.match(/Cloud thread ([0-9a-f-]{36})/i)?.[1];
+        const threadId=THREAD_ID.test(nativeId)?nativeId:null;
+        if(/check cloud thread .*before retrying submission/i.test(stderr))return finish(new CliFailure("uncertain","Cloud submission outcome is uncertain; inspect the native thread before retrying.",true,threadId));
+        if(/(?:needs|requires|waiting for|awaiting) (?:human |user )?(?:approval|input|permission)|(?:approval|input)(?: is)? required/i.test(stderr))return finish(new CliFailure("input","Codex Cloud requires your input or approval. Continue in the native Codex Cloud UI; this provider cannot answer it.",true,threadId));
+        if(callbackFailed||malformed)return finish(new CliFailure("uncertain","Cloud event stream could not be processed completely; inspect the native thread.",true));
+        if(code!==0)return finish(new CliFailure("uncertain","Codex Cloud command failed after launch; work may have been submitted. Inspect the native thread before retrying.",true));
+        finish(null,{exitCode:code});
+      });
+    });
+  }
+}

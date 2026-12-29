@@ -1,0 +1,14 @@
+#!/usr/bin/env node
+const argv=process.argv.slice(2);
+if(argv.join(" ")==="login status"){console.log("Logged in using ChatGPT");process.exit(0);}
+if(!argv.includes("--cloud")||!argv.includes("--json")||["OPENAI_API_KEY","CODEX_API_KEY","CODEX_ACCESS_TOKEN"].some(k=>process.env[k])){console.error("NOT CLOUD");process.exit(9);}
+let prompt="";for await(const chunk of process.stdin)prompt+=chunk;
+const thread="11111111-2222-4333-8444-555555555555";
+if(prompt==="native"){console.error("Cloud thread "+thread+" is waiting for approval or user input. Open it in an interactive client to continue.");process.exit(1);}
+if(prompt==="uncertain"){console.error("Check Cloud thread "+thread+" (message m) before retrying submission");process.exit(1);}
+const emit=x=>console.log(JSON.stringify(x));
+emit({type:"thread.started",thread_id:thread});
+emit({type:"turn.started"});
+if(prompt==="bad"){console.log("not JSON");process.exit(1);}
+emit({type:"item.completed",item:{type:"agent_message",id:"a",text:"Result: "+prompt}});
+emit({type:"turn.completed",usage:{input_tokens:1,output_tokens:1}});

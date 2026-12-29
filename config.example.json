@@ -1,0 +1,11 @@
+{
+  "codexBinary": "codex",
+  "codexHome": "/absolute/provider-dedicated-codex-home",
+  "stateFile": "/absolute/private-state/tasks.json",
+  "host": "127.0.0.1",
+  "port": 8080,
+  "publicUrl": "http://127.0.0.1:8080/a2a",
+  "environments": [
+    {"id": "saved_cloud_environment_id", "repo": "owner/repo", "branch": "main"}
+  ]
+}

@@ -1,0 +1,131 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {Provider,Store,URI} from "../src/provider.mjs";
+import {CloudCli,CliFailure,cloudCommand,isolatedEnv} from "../src/cli.mjs";
+import {createServer} from "../src/server.mjs";
+const thread="11111111-2222-4333-8444-555555555555";
+const environments=[{id:"saved_test",repo:"owner/repo",branch:"main"}];
+const meta={repo:"owner/repo",environmentId:"saved_test"};
+const message=(messageId,text,opts={})=>({message:{messageId,role:"ROLE_USER",parts:[{text}],...opts},configuration:{returnImmediately:false}});
+const start=(id="m",text="do work")=>message(id,text,{metadata:{[URI]:meta}});
+class Fake{
+ calls=[];signedIn=true;fail=null;authCalls=0;
+ async auth(){this.authCalls++;if(!this.signedIn)throw new CliFailure("auth","signed out");}
+ async run(spec,emit){this.calls.push(spec);
+   if(this.fail==="before-id")throw new CliFailure("uncertain","transport",true);
+   emit({type:"thread.started",thread_id:thread});
+   emit({type:"turn.started"});
+   if(this.fail==="input")throw new CliFailure("input","native input",true);
+   if(this.fail==="missing")return;
+   emit({type:"item.completed",item:{type:"agent_message",id:"answer",text:"Done"}});
+   emit({type:"item.completed",item:{type:"agent_message",id:"answer",text:"Done"}});
+   emit({type:"turn.completed",usage:{input_tokens:1,output_tokens:1}});
+ }
+}
+test("explicit Cloud-only argv and credentials excluded",()=>{
+ assert.deepEqual(cloudCommand({environmentId:"saved_test"}),["exec","--cloud","--env","saved_test","--json","-"]);
+ assert.deepEqual(cloudCommand({threadId:thread}),["exec","resume","--cloud","--json",thread,"-"]);
+ assert.throws(()=>cloudCommand({environmentId:"--bad value"}));assert.throws(()=>cloudCommand({threadId:"--last"}));
+ assert.deepEqual(isolatedEnv({PATH:"x",OPENAI_API_KEY:"secret",CODEX_API_KEY:"secret",CODEX_ACCESS_TOKEN:"secret",CODEX_WORKLOAD_IDENTITY_PROVIDER:"secret",HOME:"home"},"dedicated"),{PATH:"x",HOME:"home",CODEX_HOME:"dedicated"});
+});
+test("start, resume same native thread, event status, task identity and idempotency",async()=>{
+ const cli=new Fake(),p=new Provider({cli,environments});
+ let a=(await p.rpc("SendMessage",start())).task;
+ assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(a.id,a.contextId+":0");
+ assert.equal(a.metadata[URI].start.threadId,thread);assert.equal(a.artifacts[0].parts[0].text,"Done");
+ assert.equal(a.history.filter(m=>m.role==="ROLE_AGENT").length,1);
+ let duplicate=(await p.rpc("SendMessage",start())).task;
+ assert.equal(duplicate.id,a.id);assert.equal(cli.calls.length,1);
+ let b=(await p.rpc("SendMessage",message("m2","continue",{contextId:a.contextId}))).task;
+ assert.equal(b.id,a.contextId+":3");assert.equal(cli.calls[1].threadId,thread);
+ const observed=await p.rpc("sessions/status",{sessionId:a.contextId});assert.equal(observed.scope,"lastObserved");assert.equal(observed.state,"waiting");assert.equal(observed.session.id,a.contextId);assert.equal(observed.recent[0].kind,"result");assert.equal(observed.recent[0].seq,6);
+ assert.equal((await p.rpc("sessions/list",{limit:0})).sessions.length,0);
+ assert.equal((await p.rpc("ListTasks",{contextId:a.contextId})).tasks.length,2);
+});
+test("missing repo asks then uses exact allowlisted environment; unsupported fields refused",async()=>{
+ const cli=new Fake(),p=new Provider({cli,environments});
+ let a=(await p.rpc("SendMessage",message("m","original work"))).task;
+ assert.equal(a.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(cli.calls.length,0);
+ let b=(await p.rpc("SendMessage",message("m2","owner/repo",{taskId:a.id}))).task;
+ assert.equal(b.id,a.id);assert.equal(cli.calls[0].prompt,"original work");
+ await assert.rejects(p.rpc("SendMessage",message("m3","task",{metadata:{[URI]:{repo:"owner/repo",branch:"other"}}})),/exact repository/);
+ await assert.rejects(p.rpc("SendMessage",message("m4","task",{metadata:{[URI]:{repo:"owner/repo",connectors:false}}})),/connectors/);
+ assert.equal(cli.calls.length,1);
+});
+test("auth-required safely retries same request only after sign-in",async()=>{
+ const cli=new Fake();cli.signedIn=false;const p=new Provider({cli,environments});
+ let a=(await p.rpc("SendMessage",start())).task;assert.equal(a.status.state,"TASK_STATE_AUTH_REQUIRED");assert.equal(cli.calls.length,0);
+ cli.signedIn=true;let b=(await p.rpc("SendMessage",start())).task;assert.equal(a.id,b.id);assert.equal(b.status.state,"TASK_STATE_COMPLETED");assert.equal(cli.calls.length,1);
+});
+test("uncertain launch, native approval, completion without reply are never retried",async()=>{
+ for(const failure of ["before-id","input","missing"]){
+  const cli=new Fake();cli.fail=failure;const p=new Provider({cli,environments});
+  const a=(await p.rpc("SendMessage",start())).task;
+  assert.equal(a.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(cli.calls.length,1);
+  const duplicate=(await p.rpc("SendMessage",start())).task;assert.equal(duplicate.id,a.id);assert.equal(cli.calls.length,1);
+  await assert.rejects(p.rpc("SendMessage",message("m2","retry",{taskId:a.id})),/cannot accept/);
+  await assert.rejects(p.rpc("SendMessage",message("m3","retry",{contextId:a.contextId})),/not confirmed/);
+ }
+});
+test("restart reconciles active task conservatively, preserves persisted messages",async()=>{
+ const store=new Store();const cli=new Fake();
+ let release;cli.run=async()=>new Promise(r=>release=r);
+ const p=new Provider({cli,environments,store});let params=start();params.configuration.returnImmediately=true;
+ const {task}=await p.rpc("SendMessage",params);
+ await new Promise(r=>setImmediate(r));
+ const persisted=structuredClone(store.data), newStore=new Store();newStore.data=persisted;
+ const newCli=new Fake(),p2=new Provider({cli:newCli,environments,store:newStore});
+ const v=await p2.rpc("GetTask",{id:task.id});assert.equal(v.status.state,"TASK_STATE_INPUT_REQUIRED");
+ await p2.rpc("SendMessage",params);assert.equal(newCli.calls.length,0);
+ release();
+});
+test("HTTP agent card, authenticated A2A RPC endpoints, honest capabilities",async()=>{
+ const p=new Provider({cli:new Fake(),environments});
+ const server=createServer({provider:p,token:"test-token",publicUrl:"http://example.test/a2a"});
+ await new Promise(r=>server.listen(0,"127.0.0.1",r));const url="http://127.0.0.1:"+server.address().port;
+ try{
+  const c=await (await fetch(url+"/.well-known/agent-card.json")).json();assert.deepEqual(c.capabilities.extensions[0].params.methods,["sessions/list","sessions/get","sessions/status","environments/list"]);assert.equal(c.capabilities.streaming,true);
+  const body=JSON.stringify({jsonrpc:"2.0",id:1,method:"SendMessage",params:start()});
+  assert.equal((await fetch(url+"/a2a",{method:"POST",body})).status,401);
+  const response=await (await fetch(url+"/a2a",{method:"POST",headers:{authorization:"Bearer test-token","a2a-version":"1.0"},body})).json();
+  assert.equal(response.result.task.status.state,"TASK_STATE_COMPLETED");
+  await assert.rejects(p.rpc("usage/get"),/unknown, not zero/);
+  await assert.rejects(p.rpc("environments/create"),/not expose/);
+  await assert.rejects(p.rpc("CancelTask"),/not supported/);
+  await assert.rejects(p.rpc("sessions/get",{sessionId:"__proto__"}),/not found/);
+ }finally{await new Promise(r=>server.close(r));}
+});
+test("process-level fake executable verifies JSONL, stdin, native handoff and uncertain failures",async()=>{
+ const fs=await import("node:fs/promises"),os=await import("node:os"),path=await import("node:path");
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),"codex-cloud-fixture-"));
+ try{
+  const binary=path.join(directory,"fake-codex");
+  await fs.copyFile(new URL("./fake-codex.mjs.fixture",import.meta.url),binary);await fs.chmod(binary,0o700);
+  const cli=new CloudCli({binary,codexHome:path.join(directory,"home"),env:{...process.env,OPENAI_API_KEY:"fake-key",CODEX_API_KEY:"fake-key"},timeoutMs:10000});
+  const p=new Provider({cli,environments});
+  const a=(await p.rpc("SendMessage",start("real-fixture","hello"))).task;assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(a.artifacts[0].parts[0].text,"Result: hello");
+  const b=(await p.rpc("SendMessage",message("r","resume",{contextId:a.contextId}))).task;assert.equal(b.artifacts[0].parts[0].text,"Result: resume");
+  const c=(await p.rpc("SendMessage",start("native-fixture","native"))).task;assert.equal(c.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(c.metadata[URI].start.threadId,thread);
+  const d=(await p.rpc("SendMessage",start("uncertain-fixture","uncertain"))).task;assert.equal(d.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(d.metadata[URI].start.threadId,thread);
+  const e=(await p.rpc("SendMessage",start("bad-fixture","bad"))).task;assert.equal(e.status.state,"TASK_STATE_INPUT_REQUIRED");
+ }finally{await fs.rm(directory,{recursive:true,force:true});}
+});
+
+test("SSE yields task, assistant message, artifact, terminal status; reconnect does not resubmit",async()=>{
+ const cli=new Fake();
+ const old=cli.run.bind(cli);cli.run=async(...args)=>{await new Promise(r=>setTimeout(r,50));return old(...args)};
+ const p=new Provider({cli,environments});
+ const server=createServer({provider:p,token:"test-token",publicUrl:"http://example.test/a2a"});
+ await new Promise(r=>server.listen(0,"127.0.0.1",r));const url="http://127.0.0.1:"+server.address().port;
+ const call=(method,params)=>fetch(url+"/a2a",{method:"POST",headers:{authorization:"Bearer test-token","a2a-version":"1.0"},body:JSON.stringify({jsonrpc:"2.0",id:9,method,params})});
+ try{
+  const response=await call("SendStreamingMessage",start("stream"));
+  assert.match(response.headers.get("content-type"),/text\/event-stream/);
+  const events=(await response.text()).split("\n\n").filter(x=>x.startsWith("data: ")).map(x=>JSON.parse(x.slice(6)).result);
+  const id=events[0].task.id;assert.ok(["TASK_STATE_WORKING","TASK_STATE_SUBMITTED"].includes(events[0].task.status.state));
+  assert.ok(events.some(e=>e.message?.role==="ROLE_AGENT"));
+  assert.ok(events.some(e=>e.artifactUpdate?.lastChunk===true));
+  assert.equal(events.at(-1).statusUpdate.status.state,"TASK_STATE_COMPLETED");
+  const reconnect=await call("SubscribeToTask",{id});assert.match(await reconnect.text(),/TASK_STATE_COMPLETED/);assert.equal(cli.calls.length,1);
+ }finally{await new Promise(r=>server.close(r));}
+});

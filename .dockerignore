@@ -1,0 +1,11 @@
+.git
+.github
+node_modules
+**/node_modules
+state
+*.local.json
+.env*
+auth.json
+**/auth.json
+**/.codex
+test
