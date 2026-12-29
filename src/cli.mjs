@@ -1,6 +1,8 @@
 // Official managed Codex Cloud CLI (0.180.0). Never invoke local exec or a paid API key.
 import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
+// Native Cloud configuration IDs may be account-qualified (owner~asenvcfg_...).
+export const CLOUD_ENV_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*(?:~[A-Za-z0-9][A-Za-z0-9_-]*)?$/;
 export const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export class CliFailure extends Error {
   constructor(kind, message, uncertain = false, threadId = null, need = null) { super(message); this.kind=kind; this.uncertain=uncertain; this.threadId=threadId; this.need=need; }
@@ -18,7 +20,7 @@ export function cloudCommand({environmentId, threadId}) {
     if (!THREAD_ID.test(threadId)) throw new CliFailure("invalid", "Cloud resume requires a thread UUID");
     return ["exec","resume","--cloud","--json",threadId,"-"];
   }
-  if (typeof environmentId!=="string" || !/^[\w-]{1,200}$/.test(environmentId)) {
+  if (typeof environmentId!=="string" || environmentId.length>200 || !CLOUD_ENV_ID.test(environmentId)) {
     throw new CliFailure("invalid","An explicitly configured saved Cloud environment is required");
   }
   return ["exec","--cloud","--env",environmentId,"--json","-"];

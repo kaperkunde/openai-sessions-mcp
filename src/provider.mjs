@@ -6,7 +6,7 @@ import {readFileSync,writeFileSync,mkdirSync,renameSync} from "node:fs";
 import {dirname} from "node:path";
 import {clean,MAX_ITEM_CHARS,MAX_MESSAGE_CHARS,Refusal,NotFound} from "@kaperkunde/agent-sessions";
 import pkg from "../package.json" with {type:"json"};
-import {CliFailure,THREAD_ID} from "./cli.mjs";
+import {CliFailure,THREAD_ID,CLOUD_ENV_ID} from "./cli.mjs";
 export const URI="urn:kaperkunde:a2a:coding-sessions:v1";
 export const VERSION=pkg.version;
 /** Where this provider's own fields go in _meta: not part of the protocol. */
@@ -22,7 +22,8 @@ export class RpcError extends Error{constructor(code,message,data){super(message
 const bad=m=>new RpcError(-32602,m);
 const no=m=>new RpcError(-32601,m);
 const missing=()=>new RpcError(-32001,"Task or session not found");
-const ID=/^[\w.-]{1,200}$/;
+const ID=/^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/;
+const nativeEnv=e=>e.nativeId??e.id;
 const REPO=/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const keys=(obj,allowed,label)=>{if(obj===undefined)return; if(!obj||typeof obj!=="object"||Array.isArray(obj))throw bad(label+" must be an object"); for(const k of Object.keys(obj))if(!allowed.includes(k))throw bad("Unknown "+label+" field: "+k);};
 function positive(v,d,max=100){if(v===undefined)return d;if(!Number.isInteger(v)||v<0||v>max)throw bad("Invalid count");return v;}
@@ -61,7 +62,7 @@ export class Store{
 export class Provider{
  constructor({cli,environments,store=new Store(),name="Codex cloud"}){
   this.cli=cli;this.store=store;this.d=store.data;this.environments=environments;this.name=name;this.jobs=new Map();this.locks=new Set();
-  if(!Array.isArray(environments)||environments.some(e=>!ID.test(e.id)||!REPO.test(e.repo)||typeof e.branch!=="string"))throw Error("Invalid saved-environment allowlist");
+  if(!Array.isArray(environments)||environments.some(e=>typeof e.id!=="string"||!ID.test(e.id)||typeof nativeEnv(e)!=="string"||nativeEnv(e).length>200||!CLOUD_ENV_ID.test(nativeEnv(e))||!REPO.test(e.repo)||typeof e.branch!=="string"))throw Error("Invalid saved-environment allowlist");
   // Unknown completion after a restart is never retried automatically.
   for(const t of Object.values(this.d.tasks))if(running.has(t.status.state)){status(t,S.INPUT_REQUIRED,"Provider restarted while Cloud work may have been submitted. Inspect the native Cloud thread; no retry will be attempted.");t.wait="uncertain";}
   this.store.save();
@@ -110,7 +111,7 @@ export class Provider{
    if(matches.length!==1)throw new Refusal("Choose a saved Cloud environment configured for this exact repository and branch (list_environments)");return matches[0];
  }
  create(env,title){
-  const s={id:randomUUID(),seq:0,lastEnd:0,createdAt:now(),title,updatedAt:now(),...(env?{repo:env.repo,branch:env.branch,environmentId:env.id}:{})};this.d.sessions[s.id]=s;return s;
+  const s={id:randomUUID(),seq:0,lastEnd:0,createdAt:now(),title,updatedAt:now(),...(env?{repo:env.repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env)}:{})};this.d.sessions[s.id]=s;return s;
  }
  /** Why a new turn cannot go in now, or null. */
  blocked(s){
@@ -156,7 +157,7 @@ export class Provider{
    // Explicit auth gate before starting/resuming. Failure here is safe to retry.
    await this.cli.auth();
    accepted=true;status(t,S.WORKING);this.store.save();
-   await this.cli.run({environmentId:s.environmentId,threadId:s.threadId,prompt:t.request.text},event=>{this.absorb(s,t,event,turn);first();});
+   await this.cli.run({environmentId:s.nativeEnvironmentId??s.environmentId,threadId:s.threadId,prompt:t.request.text},event=>{this.absorb(s,t,event,turn);first();});
    if(!turn.completed||turn.failed||!s.threadId||!turn.replies.size)throw new CliFailure("uncertain","Cloud completion could not be confirmed with a final reply. Inspect native Cloud before retrying.",true);
    this.complete(s,t,[...turn.replies.values()].at(-1));
   }catch(e){
@@ -176,7 +177,7 @@ export class Provider{
    if(this.locks.has(s.id))throw bad("Session is already working");
    if(t.wait==="repo"){
     let repo=meta.repo,branch=meta.branch;if(!repo){const match=/^([\w.-]+\/[\w.-]+)(?:@(.+))?$/.exec(text.trim());if(!match)throw bad("Reply with owner/name or owner/name@branch");repo=match[1];branch=match[2];}
-    const selected={...t.request.meta,...meta,repo,...(branch?{branch}:{})};const env=this.env(selected);Object.assign(s,{repo,branch:env.branch,environmentId:env.id});t.wait=undefined;
+    const selected={...t.request.meta,...meta,repo,...(branch?{branch}:{})};const env=this.env(selected);Object.assign(s,{repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env)});t.wait=undefined;
    } else if(t.wait==="auth") {
     if(Object.keys(meta).length)throw bad("Retry the held request without changing its environment");
     t.request.text=text;this.event(s,t,"user",text);t.history.push({messageId:m.messageId,role:"ROLE_USER",contextId:s.id,taskId:t.id,parts:[{text}]});

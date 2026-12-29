@@ -14,7 +14,7 @@ env:
     required: true
     generated: true
   - name: SESSIONS_ENVIRONMENTS_JSON
-    description: 'Your saved Codex cloud environments, each with the repository and branch it is bound to, as a JSON list: [{"id":"ENVIRONMENT_ID","repo":"owner/name","branch":"main"}]. Sessions start only in these.'
+    description: 'Your saved Codex cloud environments, each with the repository and branch it is bound to, as a JSON list: [{"id":"ENVIRONMENT_ID","repo":"owner/name","branch":"main"}]. Use an optional nativeId for the exact account-qualified environment ID when id is a simple protocol alias. Sessions start only in these.'
     plain: true
 volumes:
   - name: data

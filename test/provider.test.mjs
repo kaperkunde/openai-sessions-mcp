@@ -25,7 +25,8 @@ class Fake{
 test("explicit Cloud-only argv and credentials excluded",()=>{
  assert.deepEqual(cloudCommand({environmentId:"saved_test"}),["exec","--cloud","--env","saved_test","--json","-"]);
  assert.deepEqual(cloudCommand({threadId:thread}),["exec","resume","--cloud","--json",thread,"-"]);
- assert.throws(()=>cloudCommand({environmentId:"--bad value"}));assert.throws(()=>cloudCommand({threadId:"--last"}));
+ assert.deepEqual(cloudCommand({environmentId:"11111111-2222-4333-8444-555555555555~asenvcfg_fixture"}),["exec","--cloud","--env","11111111-2222-4333-8444-555555555555~asenvcfg_fixture","--json","-"]);
+ assert.throws(()=>cloudCommand({environmentId:"--bad value"}));assert.throws(()=>cloudCommand({environmentId:"account~--bad"}));assert.throws(()=>cloudCommand({threadId:"--last"}));
  assert.deepEqual(isolatedEnv({PATH:"x",OPENAI_API_KEY:"secret",CODEX_API_KEY:"secret",CODEX_ACCESS_TOKEN:"secret",CODEX_WORKLOAD_IDENTITY_PROVIDER:"secret",HOME:"home"},"dedicated"),{PATH:"x",HOME:"home",CODEX_HOME:"dedicated"});
 });
 test("start, resume same native thread, event status, task identity and idempotency",async()=>{
@@ -41,6 +42,17 @@ test("start, resume same native thread, event status, task identity and idempote
  const observed=await p.rpc("sessions/status",{sessionId:a.contextId});assert.equal(observed._meta["gg.pcp/codex"].freshness,"last_observed");assert.equal(observed.state,"waiting");assert.equal(observed.session.id,a.contextId);assert.equal(observed.recent[0].kind,"result");assert.equal(observed.recent[0].seq,6);
  assert.equal((await p.rpc("sessions/list",{limit:0})).sessions.length,0);
  assert.equal((await p.rpc("ListTasks",{contextId:a.contextId})).tasks.length,2);
+});
+test("common alias maps to exact account-qualified saved Cloud ID",async()=>{
+ const cli=new Fake(),nativeId="11111111-2222-4333-8444-555555555555~asenvcfg_fixture";
+ const p=new Provider({cli,environments:[{...environments[0],nativeId}]});
+ assert.equal(p.environmentList(1)[0].id,"saved_test");
+ const a=(await p.rpc("SendMessage",start())).task;
+ assert.equal(a.metadata[URI].start.environmentId,"saved_test");
+ assert.equal(cli.calls[0].environmentId,nativeId);
+ await p.rpc("SendMessage",message("m2","continue",{contextId:a.contextId}));
+ assert.equal(cli.calls[1].threadId,thread);
+ assert.throws(()=>new Provider({cli,environments:[{...environments[0],nativeId:"account~--bad"}]}));
 });
 test("missing repo asks then uses exact allowlisted environment; unsupported fields refused",async()=>{
  const cli=new Fake(),p=new Provider({cli,environments});
