@@ -70,11 +70,11 @@ export class CodexSignIn{
    this.close();throw new BackendFailure("The Codex CLI did not take the sign-in. Start again.");
   }
   let timer;
-  await Promise.race([pending.exited,new Promise(r=>{timer=setTimeout(r,this.exitWaitMs);})]);
+  const outcome=await Promise.race([pending.exited.then(code=>({code})),new Promise(r=>{timer=setTimeout(()=>r({timedOut:true}),this.exitWaitMs);})]);
   clearTimeout(timer);
   if(this.pending===pending)this.close();
   const now=await this.status();
-  if(!now.signed_in)throw new BackendFailure(pending.diagnostic??"The sign-in did not finish. Start again.");
+  if(!now.signed_in)throw new BackendFailure(pending.diagnostic??(outcome.timedOut?"The Codex sign-in timed out. Start a fresh sign-in.":outcome.code!==0?"The Codex CLI exited without completing sign-in. Start again.":"The CLI finished, but ChatGPT login status is not signed in. Check the service settings and start again."));
   return {signed_in:true,email:null,organization:null};
  }
  close(){

@@ -148,6 +148,8 @@ test("the sign-in drives codex login, and takes only its own pasted address",asy
    await assert.rejects(signin.finish(wrong),/address|sign-in/);
   await assert.rejects(signin.finish(callback("bad-code")),e=>/did not take/.test(e.message)&&!e.message.includes("bad-code"));
   await signin.start();
+  await assert.rejects(signin.finish(callback("exchange-failed")),e=>/OpenAI token exchange failed/.test(e.message)&&!e.message.includes("synthetic-secret-marker"));
+  await signin.start();
   assert.deepEqual(await signin.finish(` ${callback("good-code")} `),{signed_in:true,email:null,organization:null});
   assert.equal((await signin.status()).login_pending,false);
  }finally{signin.close();await rm(home,{recursive:true,force:true});}
