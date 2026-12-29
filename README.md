@@ -340,9 +340,3 @@ those things.
 
 No auth attempt, token creation, secret reading, Cloud run, or paid use was
 performed during this research.
-
-## The vendored protocol package
-
-`vendor/agent-sessions/` holds a packed `@kaperkunde/agent-sessions` only until
-0.1.0 is on npm. Then: `npm install @kaperkunde/agent-sessions@^0.1.0`, delete
-the folder and its `COPY` line in the Dockerfile.

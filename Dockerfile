@@ -12,7 +12,6 @@ RUN npm ci --prefix /opt/codex-cli --omit=dev --ignore-scripts --no-fund --no-au
     && chown -R node:node /data \
     && npm cache clean --force
 COPY package.json package-lock.json ./
-COPY vendor/agent-sessions/ ./vendor/agent-sessions/
 RUN npm ci --omit=dev --ignore-scripts --no-fund --no-audit && npm cache clean --force
 COPY --chown=node:node src/ ./src/
 ENV NODE_ENV=production CODEX_HOME=/data/codex SESSIONS_DATA_DIR=/data
