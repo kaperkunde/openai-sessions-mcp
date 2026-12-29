@@ -1,7 +1,8 @@
 # OpenAI sessions provider
 
 An [Agent Sessions](https://github.com/kaperkunde/common-public/tree/main/packages/agent-sessions)
-provider with an OpenAI **managed Codex Cloud** backend. It serves:
+provider with an OpenAI **managed Codex Cloud** backend, using the shared
+Agent Sessions 0.2.0 library. It serves:
 
 - **MCP** (Streamable HTTP) at `/mcp`, the way PCP and Kaido use it: one tool
   per job, so reads and writes are gated apart.
@@ -41,12 +42,11 @@ the owner copies that address and pastes it, and the service hands it to the
 waiting CLI on the container's own loopback. This has been tested against a
 fake CLI only. The SSH port-forward below is the fallback.
 
-**Status:** packaged prototype, exercised against injectable fake CLI,
-subprocess fixtures and the container's Node entrypoint. No Cloud session has been created or resumed, no user
-credential was accessed, no API key or billable Platform request was used,
-and no remote repository was created. Native compatibility and usage on a
-Business workspace remain smoke-test prerequisites. Do not deploy unchanged as
-a public or multi-tenant service.
+**Status:** the shared protocol conformance tests, MCP transport, subprocess
+fixtures and container entrypoint are covered. Live managed Cloud start/resume
+and native prompts still need verification on a signed-in Business workspace.
+No Platform API requests or API-key fallback are used. This is a private,
+single-operator service even though the source and build can be published.
 
 ## Runtime and billing boundary
 
@@ -130,7 +130,7 @@ submitting; sign in using the approved workspace then resend.
 
 ## Bazzite container packaging
 
-The private repository's CI runs fixtures and verifies the real nonroot
+The repository's CI runs fixtures and verifies the real nonroot
 container entrypoint before publishing a commit-tagged GHCR image. Deploy the
 published **digest**, not a mutable tag. It bundles official CLI 0.180.0 via
 an integrity-locked npm dependency, and runs as the nonroot `node` user.
@@ -186,8 +186,9 @@ workspace, and finish sign-in. The browser's localhost:1455 callback
 travels via SSH to the temporary container relay and the CLI itself.
 The login helper exits and closes the relay when the CLI returns. Close
 the SSH connection when done; leave the service and its named volume up.
-No callback URL, auth file, token value, or user credential goes into chat,
-PCP tool arguments, the model context, or a public callback endpoint.
+Never send a callback URL, auth file, token value or credential in chat or to
+an assistant. For PCP sign-in, paste the callback directly into the owner-only
+external PCP sign-in screen; the SSH fallback does not require pasting it.
 The host/operator can check login state from the dedicated volume with:
 
 ```sh
@@ -272,9 +273,8 @@ made other than a loopback test HTTP server.
 - Establish whether documented account/rate-limit methods can see managed
   Cloud usage on the same workspace (versus local app-server usage). Until
   verified, do not advertise usage or build billing/routing logic.
-- Only after these tests, add provider registry integration and deployment
-  configuration, and create/push a separate remote repo with explicit
-  user approval.
+- After these tests, mark the live provider verified and enable authorized
+  workload routing. Do not claim unsupported capabilities.
 
 ## Auth follow-up: workspace personal access token research (not tested)
 
