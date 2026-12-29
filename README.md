@@ -132,14 +132,14 @@ PCP service proposal:
 - The service is single-instance (one writer). Keep its volume through
   image upgrades. An ordinary OpenAI sign-in persists across restarts.
 
-### OAuth on Bazzite (owner's trusted terminal; no device-code/PAT needed)
+### OAuth on a host (owner's trusted terminal; no device-code/PAT needed)
 
 After the service has been installed securely, use the actual published
 host port for container port 1456 (the service's port mapping reports it).
 On the Mac, in a terminal, open a trusted SSH connection with forwarding:
 
 ```sh
-ssh -L 1455:127.0.0.1:<published_1456_host_port> badpirate@192.168.178.202
+ssh -L 1455:127.0.0.1:<published_1456_host_port> <ssh-user>@<ssh-host>
 ```
 
 In that authenticated SSH session, run as the container's service user:

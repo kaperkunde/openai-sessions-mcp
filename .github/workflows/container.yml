@@ -1,4 +1,4 @@
-name: Verify and package private Codex sessions provider
+name: Verify and package Codex sessions provider
 on:
   pull_request:
   push:
@@ -57,7 +57,7 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Publish commit-tagged private GHCR image
+      - name: Publish commit-tagged GHCR image
         env:
           NODE_IMAGE: ${{ needs.verify.outputs.node_image }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
