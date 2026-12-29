@@ -11,6 +11,11 @@ const port=Number(readFileSync(join(home,"port"),"utf8"));
 const server=createServer((req,res)=>{
   const url=new URL(req.url,"http://localhost");
   if(url.pathname==="/auth/callback"){
+    if(url.searchParams.get("code")==="exchange-failed"){
+      // The pinned CLI returns HTTP 200 on terminal error pages too.
+      console.error("Token exchange error: synthetic-secret-marker");
+      res.writeHead(200);return res.end("synthetic-secret-marker",()=>process.exit(1));
+    }
     if(url.searchParams.get("code")!=="good-code"){res.writeHead(400);return res.end();}
     writeFileSync(done,"");res.writeHead(302,{location:`http://localhost:${port}/success`});return res.end();
   }
