@@ -9,7 +9,7 @@ import {join} from "node:path";
 import {callbackRelay} from "../src/login.mjs";
 const token="fixture-local-transport-token-not-a-real-credential";
 const fake="this-must-not-be-in-output-or-child-env";
-const uri="https://github.com/kaperkunde/claude-sessions-mcp/blob/main/docs/a2a-coding-sessions-v1.md";
+const uri="urn:kaperkunde:a2a:coding-sessions:v1";
 test("operator callback relay preserves data, exists only while open, and has no credential processing",async()=>{
  const target=httpServer((req,res)=>{res.end("correct callback path: "+req.url);});
  target.listen(0,"127.0.0.1");await once(target,"listening");

@@ -7,7 +7,7 @@ import {dirname} from "node:path";
 import {clean,MAX_ITEM_CHARS,MAX_MESSAGE_CHARS,Refusal,NotFound} from "@kaperkunde/agent-sessions";
 import pkg from "../package.json" with {type:"json"};
 import {CliFailure,THREAD_ID} from "./cli.mjs";
-export const URI="https://github.com/kaperkunde/claude-sessions-mcp/blob/main/docs/a2a-coding-sessions-v1.md";
+export const URI="urn:kaperkunde:a2a:coding-sessions:v1";
 export const VERSION=pkg.version;
 /** Where this provider's own fields go in _meta: not part of the protocol. */
 export const CODEX_META="gg.pcp/codex";

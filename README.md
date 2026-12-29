@@ -6,7 +6,7 @@ provider with an OpenAI **managed Codex Cloud** backend. It serves:
 - **MCP** (Streamable HTTP) at `/mcp`, the way PCP and Kaido use it: one tool
   per job, so reads and writes are gated apart.
 - **A2A 1.0** JSON-RPC at `/a2a`, with the
-  [coding sessions v1 extension](https://github.com/kaperkunde/claude-sessions-mcp/blob/main/docs/a2a-coding-sessions-v1.md)
+  coding sessions v1 extension (`urn:kaperkunde:a2a:coding-sessions:v1`)
   and an agent card at `/.well-known/agent-card.json`.
 
 Both are behind the same bearer token and share one session store.
@@ -110,7 +110,7 @@ for local app-server access (not assumed to support Cloud lifecycle) and
           "role": "ROLE_USER",
           "parts": [{"text": "Read the README and summarize it without making edits."}],
           "metadata": {
-            "https://github.com/kaperkunde/claude-sessions-mcp/blob/main/docs/a2a-coding-sessions-v1.md": {
+            "urn:kaperkunde:a2a:coding-sessions:v1": {
               "repo": "owner/repo",
               "branch": "main",
               "environmentId": "saved_cloud_environment_id"
