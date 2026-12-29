@@ -158,6 +158,8 @@ PCP service proposal:
   API operation) and `/auth/status` remain for older setups.
 - `SESSIONS_ENVIRONMENTS_JSON` is a nonsecret JSON array, e.g.
   `[{"id":"saved_cloud_environment_id","repo":"owner/repo","branch":"main"}]`.
+  For account-qualified native IDs, use a common-protocol-safe alias as id and
+  the exact full saved Cloud configuration ID as nativeId (optional, defaults to id).
   When set, it is the allowlist; otherwise `/data/config.json` is (empty at
   first: no work can be submitted until a verified mapping is configured).
 - The service is single-instance (one writer). Keep its volume through
