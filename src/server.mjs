@@ -3,11 +3,29 @@ import {timingSafeEqual} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
-import {Provider,Store,RpcError} from "./provider.mjs";
+import {Readable} from "node:stream";
+import {createMcpHandler} from "@modelcontextprotocol/server";
+import {createSessionsMcpServer} from "@kaperkunde/agent-sessions/mcp";
+import {Provider,Store,RpcError,VERSION} from "./provider.mjs";
+import {codexBackend} from "./backend.mjs";
+import {CodexSignIn} from "./signin.mjs";
 import {CloudCli} from "./cli.mjs";
 function matches(a,b){const x=Buffer.from(a??""),y=Buffer.from(b??"");return x.length===y.length&&timingSafeEqual(x,y);}
-export function createServer({provider,token,publicUrl}){
+const MAX_BODY_BYTES=200000;
+/** A Node request as the fetch Request the MCP handler takes. */
+function webRequest(req){
+ const headers=new Headers();for(const [name,value] of Object.entries(req.headers))for(const v of [value].flat())headers.append(name,v);
+ const body=req.method==="GET"||req.method==="HEAD"?{}:{body:Readable.toWeb(req),duplex:"half"};
+ return new Request(new URL(req.url,"http://localhost"),{method:req.method,headers,...body});
+}
+function sendWeb(res,response){
+ res.writeHead(response.status,Object.fromEntries(response.headers));
+ if(!response.body)return res.end();
+ const stream=Readable.fromWeb(response.body);stream.on("error",()=>res.destroy());res.once("close",()=>stream.destroy());stream.pipe(res);
+}
+export function createServer({provider,token,publicUrl,backend=codexBackend(provider,{signin:new CodexSignIn({cli:provider.cli})})}){
  if(!token||!publicUrl)throw Error("Private bearer token and publicUrl are required");
+ const mcp=createMcpHandler(()=>createSessionsMcpServer(backend),{legacy:"stateless",maxRequestBodySize:MAX_BODY_BYTES});
  const reply=(res,code,obj)=>{res.writeHead(code,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(obj));};
  return http.createServer(async(req,res)=>{
   let id=null;
@@ -21,9 +39,10 @@ export function createServer({provider,token,publicUrl}){
     try{await provider.cli.auth();return reply(res,200,{state:"signed_in",mode:"chatgpt-oauth"});}
     catch(e){return reply(res,200,{state:e?.kind==="auth"?"not_signed_in":"unavailable",mode:"chatgpt-oauth"});}
    }
+   if(url.pathname==="/mcp")return sendWeb(res,await mcp.fetch(webRequest(req)));
    if(req.method!=="POST"||url.pathname!=="/a2a")return reply(res,404,{error:"Not found"});
    if(req.headers["a2a-version"]&&req.headers["a2a-version"]!=="1.0")throw new RpcError(-32600,"A2A 1.0 only");
-   let body="";for await(const chunk of req){body+=chunk;if(body.length>200000)throw new RpcError(-32600,"Request too large");}
+   let body="";for await(const chunk of req){body+=chunk;if(body.length>MAX_BODY_BYTES)throw new RpcError(-32600,"Request too large");}
    let r;try{r=JSON.parse(body);}catch{throw new RpcError(-32700,"Invalid JSON");}
    if(!r||r.jsonrpc!=="2.0"||!["string","number"].includes(typeof r.id)||typeof r.method!=="string"||r.params!==undefined&&(!r.params||Array.isArray(r.params)||typeof r.params!=="object"))throw new RpcError(-32600,"Invalid JSON-RPC request");
    id=r.id;
@@ -61,22 +80,22 @@ export async function streamTask(provider,initial,id,res){
 }
 // Separate bearer auth only; no credential, token, or CLI stdout in this API.
 export function openApi(){return {
- openapi:"3.0.3",info:{title:"OpenAI Cloud sessions",version:"0.1.0",description:"Plan-backed Codex Cloud sessions using the common A2A coding sessions v1 JSON-RPC extension. Dedicated ChatGPT OAuth identity only."},
+ openapi:"3.0.3",info:{title:"OpenAI Cloud sessions",version:VERSION,description:"Plan-backed Codex Cloud sessions using the common A2A coding sessions v1 JSON-RPC extension. Dedicated ChatGPT OAuth identity only. Prefer the MCP server at /mcp, which keeps reads and writes apart."},
  servers:[{url:"/"}],
  components:{securitySchemes:{bearer:{type:"http",scheme:"bearer"}}},
  security:[{bearer:[]}],
  paths:{
   "/health":{get:{operationId:"health",description:"Unauthenticated service process liveness, independent of login state.",security:[],responses:{"200":{description:"Live"}}}},
   "/auth/status":{get:{operationId:"auth_status",description:"Redacted status of the dedicated ChatGPT OAuth login. Does not report allowance, workspace, or account details.",responses:{"200":{description:"Result",content:{"application/json":{schema:{type:"object",properties:{state:{type:"string",enum:["signed_in","not_signed_in","unavailable"]},mode:{type:"string",enum:["chatgpt-oauth"]}}}}}}}}},
-  "/a2a":{post:{operationId:"a2a_call",description:"Call A2A 1.0 JSON-RPC. Use SendMessage with a text ROLE_USER message, unique messageId, repository and explicit configured saved environment; returnImmediately=true to poll GetTask. Resume confirmed completion using contextId. See agent card for supported methods. No native approval answering or API-key fallback.",requestBody:{required:true,content:{"application/json":{schema:{type:"object",required:["jsonrpc","id","method"],additionalProperties:false,properties:{jsonrpc:{type:"string",enum:["2.0"]},id:{type:"string"},method:{type:"string",enum:["SendMessage","GetTask","ListTasks","sessions/list","sessions/get","sessions/status","environments/list"]},params:{type:"object",additionalProperties:true}}}}}},responses:{"200":{description:"A2A JSON-RPC result or error",content:{"application/json":{schema:{type:"object",additionalProperties:true}}}}}}}
+  "/a2a":{post:{operationId:"a2a_call",description:"Call A2A 1.0 JSON-RPC. Use SendMessage with a text ROLE_USER message, unique messageId, repository and explicit configured saved environment; returnImmediately=true to poll GetTask. Resume confirmed completion using contextId. See agent card for supported methods. No native approval answering or API-key fallback.",requestBody:{required:true,content:{"application/json":{schema:{type:"object",required:["jsonrpc","id","method"],additionalProperties:false,properties:{jsonrpc:{type:"string",enum:["2.0"]},id:{type:"string"},method:{type:"string",enum:["SendMessage","GetTask","ListTasks","sessions/list","sessions/get","sessions/status","sessions/interrupt","environments/list"]},params:{type:"object",additionalProperties:true}}}}}},responses:{"200":{description:"A2A JSON-RPC result or error",content:{"application/json":{schema:{type:"object",additionalProperties:true}}}}}}}
  }
 };}
 export function main(){
- const configPath=process.env.SESSIONS_CONFIG;
- if(!configPath||!process.env.A2A_TOKEN)throw Error("Set SESSIONS_CONFIG and A2A_TOKEN");
+ const configPath=process.env.SESSIONS_CONFIG,token=process.env.MCP_AUTH_TOKEN||process.env.A2A_TOKEN;
+ if(!configPath||!token)throw Error("Set SESSIONS_CONFIG and MCP_AUTH_TOKEN");
  const c=JSON.parse(readFileSync(configPath,"utf8"));
  if(!c.codexHome||!c.stateFile||!Array.isArray(c.environments))throw Error("Config requires codexHome, stateFile, environments");
- return serve(c,process.env.A2A_TOKEN);
+ return serve(c,token);
 }
 export function serve(c,token){
  const cli=new CloudCli({binary:c.codexBinary??"codex",codexHome:resolve(c.codexHome),cwd:c.cwd,timeoutMs:c.timeoutMs});

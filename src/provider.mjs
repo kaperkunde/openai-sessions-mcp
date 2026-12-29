@@ -1,10 +1,20 @@
+// The sessions this service started on Codex Cloud: their turns, their state
+// and the views both doors answer with (the MCP tools through backend.mjs, the
+// A2A JSON-RPC through rpc() below). Both share this one store and its locks.
 import {randomUUID,createHash} from "node:crypto";
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from "node:fs";
 import {dirname} from "node:path";
+import {clean,MAX_ITEM_CHARS,MAX_MESSAGE_CHARS,Refusal,NotFound} from "@kaperkunde/agent-sessions";
+import pkg from "../package.json" with {type:"json"};
 import {CliFailure,THREAD_ID} from "./cli.mjs";
 export const URI="https://github.com/kaperkunde/claude-sessions-mcp/blob/main/docs/a2a-coding-sessions-v1.md";
+export const VERSION=pkg.version;
+/** Where this provider's own fields go in _meta: not part of the protocol. */
+export const CODEX_META="gg.pcp/codex";
+export const CODEX_URL="https://chatgpt.com/codex";
 export const S=Object.fromEntries(["SUBMITTED","WORKING","COMPLETED","FAILED","INPUT_REQUIRED","AUTH_REQUIRED","CANCELED"].map(k=>[k,"TASK_STATE_"+k]));
 const terminal=new Set([S.COMPLETED,S.FAILED,S.CANCELED]);
+const running=new Set([S.SUBMITTED,S.WORKING]);
 const now=()=>new Date().toISOString();
 const clone=x=>structuredClone(x);
 const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==="object"?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
@@ -16,20 +26,30 @@ const ID=/^[\w.-]{1,200}$/;
 const REPO=/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const keys=(obj,allowed,label)=>{if(obj===undefined)return; if(!obj||typeof obj!=="object"||Array.isArray(obj))throw bad(label+" must be an object"); for(const k of Object.keys(obj))if(!allowed.includes(k))throw bad("Unknown "+label+" field: "+k);};
 function positive(v,d,max=100){if(v===undefined)return d;if(!Number.isInteger(v)||v<0||v>max)throw bad("Invalid count");return v;}
+/** A view's snake_case fields as the A2A extension names them; _meta as it is. */
+export function camel(x){
+  if(Array.isArray(x))return x.map(camel);
+  if(!x||typeof x!=="object")return x;
+  return Object.fromEntries(Object.entries(x).map(([k,v])=>k==="_meta"?[k,v]:[k.replace(/_([a-z])/g,(_m,c)=>c.toUpperCase()),camel(v)]));
+}
 function messageOf(task,key,text){return {messageId:task.id+":"+key,role:"ROLE_AGENT",contextId:task.contextId,taskId:task.id,parts:[{text}]};}
 function status(task,state,text){task.status={state,timestamp:now(),...(text?{message:messageOf(task,"status",text)}:{})};}
+const EXTENSION_FIELDS=["repo","branch","environmentId","title","extraRepos","connectors","priority","interruptFirst"];
 function validated(p){
   const m=p?.message;if(!m||m.role!=="ROLE_USER"||typeof m.messageId!=="string"||!m.messageId||m.messageId.length>512||!Array.isArray(m.parts)||m.parts.length<1||m.parts.length>20) throw bad("Expected a text ROLE_USER message with messageId");
   const parts=m.parts;if(parts.some(x=>typeof x?.text!=="string"||x.data!==undefined||x.raw!==undefined||x.url!==undefined))throw bad("Only text message parts are supported; native Cloud approvals cannot be answered through this provider");
   const text=parts.map(x=>x.text).join("\n");if(text.length>20000||!text.trim())throw bad("Message must contain 1–20000 text characters");
-  const a=p.metadata?.[URI], b=m.metadata?.[URI];keys(a,["repo","branch","environmentId","title","extraRepos","connectors","priority","interruptFirst"],"extension");keys(b,["repo","branch","environmentId","title","extraRepos","connectors","priority","interruptFirst"],"extension");
+  const a=p.metadata?.[URI], b=m.metadata?.[URI];keys(a,EXTENSION_FIELDS,"extension");keys(b,EXTENSION_FIELDS,"extension");
   const meta={...a,...b};
-  for(const k of ["repo","branch","environmentId","title","priority"])if(meta[k]!==undefined&&typeof meta[k]!=="string")throw bad("Invalid "+k);
+  for(const k of ["repo","branch","environmentId","title"])if(meta[k]!==undefined&&typeof meta[k]!=="string")throw bad("Invalid "+k);
   if(m.contextId!==undefined&&(typeof m.contextId!=="string"||!m.contextId||m.contextId.length>512)||m.taskId!==undefined&&(typeof m.taskId!=="string"||!m.taskId||m.taskId.length>512))throw bad("Invalid task/context ID");
   if(meta.repo!==undefined&&!REPO.test(meta.repo))throw bad("Repository must be owner/name");
-  if(meta.extraRepos!==undefined&&(!Array.isArray(meta.extraRepos)||meta.extraRepos.length))throw bad("Codex Cloud CLI cannot attach extra repositories; use a configured saved environment");
-  if(meta.connectors!==undefined)throw bad("Codex Cloud CLI cannot control connectors; saved environment policy applies");
-  if(meta.priority!==undefined||meta.interruptFirst!==undefined)throw bad("Codex Cloud CLI cannot queue, interrupt or change priority");
+  // What asks for nothing is accepted and dropped; what cannot be honoured is refused.
+  if(meta.extraRepos!==undefined&&(!Array.isArray(meta.extraRepos)||meta.extraRepos.length))throw bad("Codex Cloud starts a session on one repository (extraRepos limit 0): leave extraRepos empty");
+  if(meta.connectors!==undefined&&meta.connectors!==false)throw bad("This provider has no connectors capability: the saved environment's policy applies");
+  if(meta.priority!==undefined)throw bad("This provider has no priority capability: Codex Cloud cannot queue or steer a turn");
+  if(meta.interruptFirst!==undefined&&meta.interruptFirst!==false)throw bad("Codex Cloud cannot cancel a turn: leave interruptFirst out");
+  delete meta.extraRepos;delete meta.connectors;delete meta.priority;delete meta.interruptFirst;
   if(p.configuration?.taskPushNotificationConfig!==undefined)throw bad("Push notifications are not supported");
   return {m,text,meta};
 }
@@ -39,31 +59,114 @@ export class Store{
   save(){if(!this.path)return;mkdirSync(dirname(this.path),{recursive:true,mode:0o700});const tmp=this.path+".tmp";writeFileSync(tmp,JSON.stringify(this.data),{mode:0o600});renameSync(tmp,this.path);}
 }
 export class Provider{
- constructor({cli,environments,store=new Store(),name="OpenAI Cloud sessions"}){
+ constructor({cli,environments,store=new Store(),name="Codex cloud"}){
   this.cli=cli;this.store=store;this.d=store.data;this.environments=environments;this.name=name;this.jobs=new Map();this.locks=new Set();
   if(!Array.isArray(environments)||environments.some(e=>!ID.test(e.id)||!REPO.test(e.repo)||typeof e.branch!=="string"))throw Error("Invalid saved-environment allowlist");
   // Unknown completion after a restart is never retried automatically.
-  for(const t of Object.values(this.d.tasks))if([S.SUBMITTED,S.WORKING].includes(t.status.state)){status(t,S.INPUT_REQUIRED,"Provider restarted while Cloud work may have been submitted. Inspect the native Cloud thread; no retry will be attempted.");t.wait="uncertain";}
+  for(const t of Object.values(this.d.tasks))if(running.has(t.status.state)){status(t,S.INPUT_REQUIRED,"Provider restarted while Cloud work may have been submitted. Inspect the native Cloud thread; no retry will be attempted.");t.wait="uncertain";}
   this.store.save();
  }
- card(url,bearer=true){return {name:this.name,description:"Plan-backed managed Codex Cloud; provider-tracked sessions only",version:"0.1.0",supportedInterfaces:[{url,protocolBinding:"JSONRPC",protocolVersion:"1.0"}],capabilities:{streaming:true,pushNotifications:false,extendedAgentCard:false,extensions:[{uri:URI,description:"Coding sessions (saved Cloud environments only; no native approval answering)",required:false,params:{methods:["sessions/list","sessions/get","sessions/status","environments/list"]}}]},...(bearer?{securitySchemes:{bearer:{httpAuthSecurityScheme:{scheme:"Bearer"}}},securityRequirements:[{schemes:{bearer:{list:[]}}}]}:{}),defaultInputModes:["text/plain"],defaultOutputModes:["text/plain"],skills:[{id:"coding-session",name:"Coding session",description:"Start and resume an authorized managed Codex Cloud session",tags:["coding","github","codex-cloud"]}]};}
- session(id){let s=typeof id==="string"&&Object.hasOwn(this.d.sessions,id)?this.d.sessions[id]:Object.values(this.d.sessions).find(x=>typeof id==="string"&&x.threadId===id);if(!s)throw missing();return s;}
+ card(url,bearer=true){return {name:this.name,description:"Plan-backed managed Codex Cloud; provider-tracked sessions only",version:VERSION,supportedInterfaces:[{url,protocolBinding:"JSONRPC",protocolVersion:"1.0"}],capabilities:{streaming:true,pushNotifications:false,extendedAgentCard:false,extensions:[{uri:URI,description:"Coding sessions (saved Cloud environments only; no native approval answering)",required:false,params:{methods:["sessions/list","sessions/get","sessions/status","sessions/interrupt","environments/list"],capabilities:["environments","signin"]}}]},...(bearer?{securitySchemes:{bearer:{httpAuthSecurityScheme:{scheme:"Bearer"}}},securityRequirements:[{schemes:{bearer:{list:[]}}}]}:{}),defaultInputModes:["text/plain"],defaultOutputModes:["text/plain"],skills:[{id:"coding-session",name:"Coding session",description:"Start and resume an authorized managed Codex Cloud session",tags:["coding","github","codex-cloud"]}]};}
+
+ /* Sessions and their views, in the protocol's words (snake_case, null for unknown). */
+ /** By its own id or the Cloud thread's. */
+ find(id){return typeof id!=="string"?undefined:Object.hasOwn(this.d.sessions,id)?this.d.sessions[id]:Object.values(this.d.sessions).find(x=>x.threadId===id);}
+ session(id){const s=this.find(id);if(!s)throw new NotFound("No session of that id was started through this service.");return s;}
  task(id){const t=typeof id==="string"&&Object.hasOwn(this.d.tasks,id)?this.d.tasks[id]:null;if(!t)throw missing();return t;}
- view(t,h){const {wait,request,events,...x}=clone(t);if(h!==undefined)x.history=h>0?x.history.slice(-h):[];return x;}
- sessionState(s){const t=this.d.tasks[s.lastTask];if(!t)return "unknown";if([S.SUBMITTED,S.WORKING].includes(t.status.state))return "working";if(t.wait==="native")return "needs_permission";if(t.wait==="uncertain"||t.wait==="auth"||t.wait==="repo")return "unknown";if(terminal.has(t.status.state))return "waiting";return "unknown";}
- sessView(s){const t=this.d.tasks[s.lastTask],state=this.sessionState(s);return {id:s.id,sessionId:s.id,threadId:s.threadId??null,url:"https://chatgpt.com/codex",title:s.title,status:"active",repo:s.repo??null,repos:s.repo?[s.repo]:[],branch:s.branch??null,environmentId:s.environmentId??null,environmentKind:"codex_cloud",createdAt:s.createdAt??null,updatedAt:s.updatedAt,routineId:null,workerStatus:state==="working"?"running":state==="waiting"?"idle":state==="needs_permission"?"requires_action":null,connectionStatus:null,model:null,summary:null,summaryAsOf:null,pendingPermission:null,pendingQuestion:null,pendingNote:t?.wait==="native"?"Native Cloud input or approval required; the CLI did not expose its type or content.":null,scope:"providerTracked"};}
- event(s,t,kind,text,outcome){const event={seq:++s.seq,at:now(),kind,...(text!==undefined?{text}:{}),...(outcome!==undefined?{outcome}:{})};t.events.push(event);return event;}
- recent(s){return Object.values(this.d.tasks).filter(t=>t.contextId===s.id).flatMap(t=>t.events??[]).sort((a,b)=>b.seq-a.seq);}
- noteStart(s,t){if(!s.threadId)return;t.metadata[URI].start={sessionId:s.id,threadId:s.threadId,url:"https://chatgpt.com/codex",title:s.title,environmentId:s.environmentId,launchId:null,repos:[{repo:s.repo,branch:s.branch}],connectors:null,listed:true,note:"Provider-tracked session. Thread ID is the native Cloud UUID."};}
+ view(t,h){const {wait,need,request,events,...x}=clone(t);if(h!==undefined)x.history=h>0?x.history.slice(-h):[];return x;}
+ state(s){const t=this.d.tasks[s.lastTask];if(!t)return "unknown";if(running.has(t.status.state))return "working";if(t.wait==="native")return t.need==="question"?"needs_answer":"needs_permission";if(t.wait)return "unknown";return t.status.state===S.COMPLETED?"waiting":"unknown";}
+ pendingNote(s){
+  const t=this.d.tasks[s.lastTask];if(!t)return null;
+  if(running.has(t.status.state))return s.interruptAsked?"Codex cloud cannot cancel a turn, so it goes on: stop it in Codex cloud.":null;
+  if(t.wait==="native")return (t.need==="question"?"Codex cloud asked a question":"Codex cloud asked for an approval or input")+", which its CLI neither shows nor answers: open the thread in Codex cloud.";
+  if(t.wait==="uncertain")return "The turn's end could not be confirmed: read the thread in Codex cloud before sending more. Nothing is retried.";
+  if(t.wait==="auth")return "Codex cloud was signed out, so the last message was not submitted.";
+  if(t.wait==="repo")return "No repository was named yet (an A2A start): nothing was submitted.";
+  return null;
+ }
+ basics(s){return {id:s.id,title:clean(s.title,200),status:"active",updated_at:s.updatedAt??null,repo:s.repo??null,repos:s.repo?[s.repo]:[]};}
+ listed(s){return {...this.basics(s),launch_id:null};}
+ detail(s){
+  const state=this.state(s);
+  return {...this.basics(s),worker_status:state==="working"?"running":state==="waiting"?"idle":state.startsWith("needs_")?"requires_action":null,connection_status:null,environment_id:s.environmentId??null,environment_kind:"codex_cloud",created_at:s.createdAt??null,branch:s.branch??null,model:null,summary:null,summary_as_of:null,url:CODEX_URL,native_id:s.threadId??null,limited:null,usage:null};
+ }
+ /** Newest first, up to limit. */
+ newest(limit){return Object.values(this.d.sessions).reverse().sort((a,b)=>String(b.updatedAt??"").localeCompare(String(a.updatedAt??""))).slice(0,limit);}
+ events(s){return Object.values(this.d.tasks).filter(t=>t.contextId===s.id).flatMap(t=>t.events??[]).sort((a,b)=>b.seq-a.seq);}
+ /** The newest `events` items (older than cursor), and the latest `messages` texts. */
+ read(s,{events=30,cursor,messages=3}={}){
+  const before=cursor===undefined?Infinity:Number(cursor);
+  if(cursor!==undefined&&!/^\d{1,15}$/.test(cursor))throw new Refusal("cursor is the next_cursor of an earlier answer, as it was.");
+  const all=this.events(s),older=all.filter(e=>e.seq<before),page=older.slice(0,events);
+  const cut=(e,max)=>({...e,...(e.text===undefined?{}:{text:clean(e.text,max)})});
+  return {recent:page.map(e=>cut(e,MAX_ITEM_CHARS)),nextCursor:older.length>page.length&&page.length?String(page.at(-1).seq):null,messages:all.filter(e=>e.kind==="assistant").slice(0,messages).map(({seq,at,text})=>cut({seq,at,text},MAX_MESSAGE_CHARS)),lastEventAt:all[0]?.at??null};
+ }
+ environmentList(limit){return this.environments.slice(0,limit).map(e=>({id:e.id,name:e.name??e.repo+"@"+e.branch,kind:"codex_cloud"}));}
+
+ /* Turns. */
  env(meta){
    if(!meta.repo)return null;const branch=meta.branch??"main";
    const matches=this.environments.filter(e=>e.repo===meta.repo&&e.branch===branch&&(!meta.environmentId||e.id===meta.environmentId));
-   if(matches.length!==1)throw bad("Choose a saved Cloud environment configured for this exact repository and branch");return matches[0];
+   if(matches.length!==1)throw new Refusal("Choose a saved Cloud environment configured for this exact repository and branch (list_environments)");return matches[0];
  }
- newTask(s,text,m,meta){
-  const id=s.id+":"+(s.lastEnd??0);const t={id,contextId:s.id,status:{state:S.SUBMITTED,timestamp:now()},history:[{messageId:m.messageId,role:"ROLE_USER",contextId:s.id,taskId:id,parts:[{text}]}],artifacts:[],metadata:{[URI]:{scope:"providerTracked",sessionState:"submitted"}},request:{text,meta},events:[]};
-  this.event(s,t,"user",text);this.d.tasks[id]=t;s.lastTask=id;s.updatedAt=now();return t;
+ create(env,title){
+  const s={id:randomUUID(),seq:0,lastEnd:0,createdAt:now(),title,updatedAt:now(),...(env?{repo:env.repo,branch:env.branch,environmentId:env.id}:{})};this.d.sessions[s.id]=s;return s;
  }
+ /** Why a new turn cannot go in now, or null. */
+ blocked(s){
+  const previous=this.d.tasks[s.lastTask];
+  if(this.locks.has(s.id))return "Session is busy: Codex cloud takes no message while a turn runs. Wait until session_status says waiting.";
+  if(!previous||!terminal.has(previous.status.state)||previous.wait||!s.threadId)return "Previous turn is not confirmed complete; inspect native Cloud before more work";
+  return null;
+ }
+ event(s,t,kind,text,outcome){const event={seq:++s.seq,at:now(),kind,...(text!==undefined?{text}:{}),...(outcome!==undefined?{outcome}:{})};t.events.push(event);return event;}
+ noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:CODEX_URL,title:s.title,environmentId:s.environmentId,launchId:null,repos:[s.repo],branch:s.branch,connectors:[],listed:true,note:"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
+ newTask(s,text,messageId){
+  const id=s.id+":"+(s.lastEnd??0);const t={id,contextId:s.id,status:{state:S.SUBMITTED,timestamp:now()},history:[{messageId,role:"ROLE_USER",contextId:s.id,taskId:id,parts:[{text}]}],artifacts:[],metadata:{},request:{text},events:[]};
+  this.event(s,t,"user",text);this.d.tasks[id]=t;s.lastTask=id;s.updatedAt=now();delete s.interruptAsked;return t;
+ }
+ /** One event of the CLI's stream; thinking and tool events are dropped here. */
+ absorb(s,t,event,turn){
+  if(event.type==="thread.started"){
+   const id=event.thread_id;if(!THREAD_ID.test(id)||s.threadId&&s.threadId!==id)throw Error("Invalid or changed Cloud thread ID");
+   s.threadId=id;this.noteStart(s,t);
+  }
+  if(event.type==="item.completed"&&event.item?.type==="agent_message"&&typeof event.item.text==="string"){
+   const id=String(event.item.id??turn.replies.size);if(!turn.replies.has(id)){turn.replies.set(id,event.item.text);this.event(s,t,"assistant",event.item.text);t.history.push(messageOf(t,"item:"+id,event.item.text));}
+  }
+  if(event.type==="turn.completed")turn.completed=true;
+  if(event.type==="turn.failed"||event.type==="error")turn.failed=true;
+  s.updatedAt=now();this.store.save();
+ }
+ complete(s,t,answer){
+  t.artifacts=[{artifactId:t.id+":result",name:"result",parts:[{text:answer}]}];s.lastEnd=this.event(s,t,"result",answer,"success").seq;status(t,S.COMPLETED);
+ }
+ /** Runs the turn in the background. started settles at the first Cloud event, or the end. */
+ launch(s,t){
+  if(this.locks.has(s.id))return null;
+  this.locks.add(s.id);t.wait=undefined;status(t,S.SUBMITTED);this.store.save();
+  let first;const started=new Promise(r=>{first=r;});
+  const job=this.run(s,t,first).finally(()=>{this.locks.delete(s.id);this.jobs.delete(t.id);first();});
+  this.jobs.set(t.id,job);
+  return started;
+ }
+ async run(s,t,first){
+  let accepted=false;const turn={replies:new Map(),completed:false,failed:false};
+  try{
+   // Explicit auth gate before starting/resuming. Failure here is safe to retry.
+   await this.cli.auth();
+   accepted=true;status(t,S.WORKING);this.store.save();
+   await this.cli.run({environmentId:s.environmentId,threadId:s.threadId,prompt:t.request.text},event=>{this.absorb(s,t,event,turn);first();});
+   if(!turn.completed||turn.failed||!s.threadId||!turn.replies.size)throw new CliFailure("uncertain","Cloud completion could not be confirmed with a final reply. Inspect native Cloud before retrying.",true);
+   this.complete(s,t,[...turn.replies.values()].at(-1));
+  }catch(e){
+   if(!accepted&&e.kind==="auth"){t.wait="auth";status(t,S.AUTH_REQUIRED,"Sign in to the authorized ChatGPT workspace (the sign-in page in PCP, or the dedicated Codex CLI home). Then resend the held message; nothing was submitted.");}
+   else if(!accepted){status(t,S.FAILED,"Could not verify an authorized ChatGPT login. Nothing was submitted.");t.wait="uncertain";}
+   else {if(THREAD_ID.test(e.threadId)&&(!s.threadId||s.threadId===e.threadId)){s.threadId=e.threadId;this.noteStart(s,t);}t.wait=e.kind==="input"?"native":"uncertain";if(t.wait==="native")t.need=e.need??"permission";status(t,S.INPUT_REQUIRED,e.kind==="input"?"Codex Cloud requires native input or approval. Open Codex Cloud; this provider cannot answer it.":"Cloud work may be submitted or incomplete. Inspect native Codex Cloud before any retry; the provider will not retry automatically.");}
+  }finally{s.updatedAt=now();delete s.interruptAsked;(t.metadata[CODEX_META]??={}).sessionState=t.status.state;this.store.save();}
+ }
+
+ /* The A2A door. */
  async send(p){
   const {m,text,meta}=validated(p);const key=createHash("sha256").update(JSON.stringify(canonical([m.messageId,m.taskId??null,m.contextId??null,m.parts,meta]))).digest("hex");
   let t,s;
@@ -73,71 +176,55 @@ export class Provider{
    if(this.locks.has(s.id))throw bad("Session is already working");
    if(t.wait==="repo"){
     let repo=meta.repo,branch=meta.branch;if(!repo){const match=/^([\w.-]+\/[\w.-]+)(?:@(.+))?$/.exec(text.trim());if(!match)throw bad("Reply with owner/name or owner/name@branch");repo=match[1];branch=match[2];}
-    const selected={...t.request.meta,...meta,repo,...(branch?{branch}:{})};const env=this.env(selected);Object.assign(s,{repo,branch:env.branch,environmentId:env.id});t.request.meta=selected;t.wait=undefined;
+    const selected={...t.request.meta,...meta,repo,...(branch?{branch}:{})};const env=this.env(selected);Object.assign(s,{repo,branch:env.branch,environmentId:env.id});t.wait=undefined;
    } else if(t.wait==="auth") {
     if(Object.keys(meta).length)throw bad("Retry the held request without changing its environment");
     t.request.text=text;this.event(s,t,"user",text);t.history.push({messageId:m.messageId,role:"ROLE_USER",contextId:s.id,taskId:t.id,parts:[{text}]});
    } else throw bad("This task cannot accept another message; use its contextId for a completed session, or resolve native input in Codex Cloud. Never resubmit an uncertain turn.");
   }else if(m.contextId){
-    s=this.session(m.contextId);if(this.locks.has(s.id))throw bad("Session is busy");const previous=this.task(s.lastTask);
-    if(!terminal.has(previous.status.state)||previous.wait||!s.threadId)throw bad("Previous turn is not confirmed complete; inspect native Cloud before more work");
+    s=this.session(m.contextId);const why=this.blocked(s);if(why)throw bad(why);
     if(Object.keys(meta).length)throw bad("Cloud resume cannot change environment or model; use only contextId and text");
-    t=this.newTask(s,text,m,meta);
+    t=this.newTask(s,text,m.messageId);
   }else{
     const env=this.env(meta);
-    s={id:randomUUID(),seq:0,lastEnd:0,createdAt:now(),title:meta.title??text.slice(0,100),updatedAt:now(),...(env?{repo:env.repo,branch:env.branch,environmentId:env.id}:{})};this.d.sessions[s.id]=s;t=this.newTask(s,text,m,meta);
-    if(!env){t.wait="repo";status(t,S.INPUT_REQUIRED,"Which GitHub repository should this work in? Reply with owner/name or owner/name@branch.");}
+    s=this.create(env,meta.title??text.slice(0,100));t=this.newTask(s,text,m.messageId);
+    if(!env){t.wait="repo";t.request.meta=meta;status(t,S.INPUT_REQUIRED,"Which GitHub repository should this work in? Reply with owner/name or owner/name@branch.");}
   }
   this.d.messages[key]=t.id;this.store.save();
   if(t.wait!=="repo")this.launch(s,t);
   return this.result(t,p);
  }
  async result(t,p){if(!p.configuration?.returnImmediately)await this.jobs.get(t.id);return {task:this.view(t,p.configuration?.historyLength)};}
- launch(s,t){
-  if(this.locks.has(s.id))return;
-  this.locks.add(s.id);t.wait=undefined;status(t,S.SUBMITTED);this.store.save();
-  const job=this.run(s,t).finally(()=>{this.locks.delete(s.id);this.jobs.delete(t.id)});
-  this.jobs.set(t.id,job);
- }
- async run(s,t){
-  let accepted=false,completed=false,failed=false,replies=new Map();
-  try{
-   // Explicit auth gate before starting/resuming. Failure here is safe to retry.
-   await this.cli.auth();
-   accepted=true;status(t,S.WORKING);this.store.save();
-   await this.cli.run({environmentId:s.environmentId,threadId:s.threadId,prompt:t.request.text},event=>{
-     if(event.type==="thread.started"){
-      const id=event.thread_id;if(!THREAD_ID.test(id)||s.threadId&&s.threadId!==id)throw Error("Invalid or changed Cloud thread ID");
-      s.threadId=id;this.noteStart(s,t);
-     }
-     if(event.type==="item.completed"&&event.item?.type==="agent_message"&&typeof event.item.text==="string"){
-       const id=String(event.item.id??replies.size);if(!replies.has(id)){replies.set(id,event.item.text);this.event(s,t,"assistant",event.item.text);t.history.push(messageOf(t,"item:"+id,event.item.text));}
-     }
-     if(event.type==="turn.completed")completed=true;
-     if(event.type==="turn.failed"||event.type==="error")failed=true;
-     s.updatedAt=now();this.store.save();
-   });
-   if(!completed||failed||!s.threadId||!replies.size)throw new CliFailure("uncertain","Cloud completion could not be confirmed with a final reply. Inspect native Cloud before retrying.",true);
-   const answer=[...replies.values()].at(-1);t.artifacts=[{artifactId:t.id+":result",name:"result",parts:[{text:answer}]}];s.lastEnd=this.event(s,t,"result",answer,"success").seq;status(t,S.COMPLETED);
-  }catch(e){
-   if(!accepted&&e.kind==="auth"){t.wait="auth";status(t,S.AUTH_REQUIRED,"Sign in to the authorized ChatGPT workspace with the dedicated Codex CLI home. Then resend the held message; nothing was submitted.");}
-   else if(!accepted){status(t,S.FAILED,"Could not verify an authorized ChatGPT login. Nothing was submitted.");t.wait="uncertain";}
-   else {if(THREAD_ID.test(e.threadId)&&(!s.threadId||s.threadId===e.threadId)){s.threadId=e.threadId;this.noteStart(s,t);}t.wait=e.kind==="input"?"native":"uncertain";status(t,S.INPUT_REQUIRED,e.kind==="input"?"Codex Cloud requires native input or approval. Open Codex Cloud; this provider cannot answer it.":"Cloud work may be submitted or incomplete. Inspect native Codex Cloud before any retry; the provider will not retry automatically.");}
-  }finally{s.updatedAt=now();t.metadata[URI].sessionState=t.status.state;this.store.save();}
- }
  async rpc(method,p={}){
+  try{return await this.dispatch(method,p);}
+  catch(e){
+   if(e instanceof NotFound)throw missing();
+   if(e instanceof Refusal)throw bad(e.message);
+   throw e;
+  }
+ }
+ async dispatch(method,p){
+  const pending=s=>({pending_permission:null,pending_question:null,pending_note:this.pendingNote(s)});
   switch(method){
    case "SendMessage":return this.send(p);
    case "GetTask":return this.view(this.task(p.id),p.historyLength===undefined?undefined:positive(p.historyLength,100,10000));
    case "ListTasks":{let ts=Object.values(this.d.tasks).filter(t=>(!p.contextId||t.contextId===p.contextId)&&(!p.status||t.status.state===p.status)&&(!p.statusTimestampAfter||t.status.timestamp>p.statusTimestampAfter));ts.sort((a,b)=>a.id.localeCompare(b.id));const start=Number(p.pageToken??0);if(!Number.isSafeInteger(start)||start<0)throw bad("Invalid page token");const count=positive(p.pageSize,50);return {tasks:ts.slice(start,start+count).map(t=>{const x=this.view(t,p.historyLength);if(p.includeArtifacts===false)delete x.artifacts;return x;}),nextPageToken:start+count<ts.length?String(start+count):"",totalSize:ts.length};}
-   case "sessions/list":return {sessions:Object.values(this.d.sessions).reverse().slice(0,positive(p.limit,50)).map(s=>this.sessView(s)),scope:"providerTracked",note:"Does not enumerate unrelated native Cloud sessions"};
-   case "sessions/get":return {session:this.sessView(this.session(p.sessionId))};
-   case "sessions/status":{const s=this.session(p.sessionId);const t=this.view(this.task(s.lastTask));const limit=positive(p.events,30);const offset=Number(p.cursor??0);if(!Number.isSafeInteger(offset)||offset<0)throw bad("Invalid cursor");const recent=this.recent(s);const messages=recent.filter(m=>m.kind==="assistant").slice(0,positive(p.messages,3,10)).map(({seq,at,text})=>({seq,at,text}));return {session:this.sessView(s),state:this.sessionState(s),taskState:t.status.state,status:t.status,recent:recent.slice(offset,offset+limit),nextCursor:offset+limit<recent.length?String(offset+limit):null,messages,messagesNote:null,lastTextAt:messages[0]?.at??null,lastEventAt:recent[0]?.at??null,pendingPermission:null,pendingQuestion:null,pendingNote:this.sessView(s).pendingNote,scope:"lastObserved",note:"Not a live Cloud poll; native approval/status must be inspected in Codex Cloud."};}
-   case "environments/list":return {environments:this.environments.slice(0,positive(p.limit,50)).map(e=>({id:e.id,name:e.name??e.repo+"@"+e.branch,repo:e.repo,branch:e.branch})),scope:"operatorConfigured"};
+   case "sessions/list":return camel({sessions:this.newest(positive(p.limit,20)).map(s=>this.listed(s)),note:LIST_NOTE});
+   case "sessions/get":{const s=this.session(p.sessionId);return camel({session:{...this.detail(s),...pending(s)}});}
+   case "sessions/status":{
+    const s=this.session(p.sessionId),t=this.d.tasks[s.lastTask];
+    const r=this.read(s,{events:positive(p.events,30),messages:positive(p.messages,3,10),...(p.cursor===undefined?{}:{cursor:String(p.cursor)})});
+    return {...camel({session:this.basics(s),state:this.state(s),recent:r.recent,next_cursor:r.nextCursor,messages:r.messages,messages_note:null,last_text_at:r.messages[0]?.at??null,last_event_at:r.lastEventAt,...pending(s)}),_meta:{[CODEX_META]:{freshness:"last_observed",taskState:t?.status.state??null,status:t?.status??null}}};
+   }
+   case "sessions/interrupt":return {sent:true,acknowledged:this.interrupt(this.session(p.sessionId))};
+   case "environments/list":{const limit=positive(p.limit,50);return {environments:this.environmentList(limit),_meta:{[CODEX_META]:{bindings:this.environments.slice(0,limit).map(e=>({id:e.id,repo:e.repo,branch:e.branch}))}}};}
    case "environments/get":case "environments/create":case "environments/update":case "environments/requirements":throw no("Managed Cloud CLI does not expose a documented environment management operation; configure and verify the saved environment in native Codex Cloud");
    case "usage/get":throw no("Managed Cloud usage/rate-limit polling is not implemented; usage is unknown, not zero");
    case "CancelTask":throw no("Native Cloud cancellation is not supported by this CLI adapter; use Codex Cloud");
    default:throw no("Method not supported");
   }
  }
+ /** The CLI cannot cancel a Cloud turn: never acknowledged; the session's note says so. */
+ interrupt(s){if(this.locks.has(s.id)){s.interruptAsked=true;this.store.save();}return false;}
 }
+export const LIST_NOTE="Only sessions started through this service; other Codex cloud threads are not listed.";

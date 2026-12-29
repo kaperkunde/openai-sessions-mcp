@@ -1,1 +1,23 @@
-{"name":"@kaperkunde/openai-sessions-mcp-draft","version":"0.1.0","private":true,"type":"module","engines":{"node":">=22"},"scripts":{"test":"node --test","start":"node src/server.mjs"}}
+{
+  "name": "@kaperkunde/openai-sessions-mcp",
+  "version": "0.2.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "start": "node src/server.mjs"
+  },
+  "dependencies": {
+    "@kaperkunde/agent-sessions": "file:vendor/agent-sessions/kaperkunde-agent-sessions-0.0.0.tgz",
+    "@modelcontextprotocol/server": "2.6.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "vitest": "5.1.2"
+  }
+}

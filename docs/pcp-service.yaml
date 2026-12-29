@@ -1,0 +1,45 @@
+# PCP's service definition for this server (PCP launches it on your SSH server).
+# image: the digest the publish job prints; the zeros stand until the first one.
+pcp_format: 6
+version: 1
+name: Codex cloud sessions
+description: "Coding sessions on OpenAI's Codex cloud, on your own ChatGPT login: start one in a saved environment, list the ones it started, read what one said, send a follow-up. As an MCP server with 11 tools: 6 read, 5 write. Codex cloud's CLI cannot cancel a turn or answer its prompts. You sign in on PCP's sign-in page: after signing in, your browser shows a localhost page that does not load; copy its whole address and paste it as the code."
+image: ghcr.io/kaperkunde/openai-sessions-mcp@sha256:0000000000000000000000000000000000000000000000000000000000000000
+source: ghcr.io/kaperkunde/openai-sessions-mcp:latest
+ports:
+  - container: 8080
+env:
+  - name: MCP_AUTH_TOKEN
+    description: The token PCP sends to the service on every call, so nothing else on the server can use it. PCP makes it, a long random one, when it launches the service.
+    required: true
+    generated: true
+  - name: SESSIONS_ENVIRONMENTS_JSON
+    description: 'Your saved Codex cloud environments, each with the repository and branch it is bound to, as a JSON list: [{"id":"ENVIRONMENT_ID","repo":"owner/name","branch":"main"}]. Sessions start only in these.'
+    plain: true
+volumes:
+  - name: data
+    path: /data
+health:
+  kind: http
+  port: 8080
+  path: /health
+registers:
+  kind: mcp
+  port: 8080
+  path: /mcp
+  auth:
+    env: MCP_AUTH_TOKEN
+    header: Authorization
+    template: Bearer {{secret}}
+signin:
+  style: paste_code
+  status:
+    tool: login_status
+    signed_in: signed_in
+  start:
+    tool: login_start
+    url: url
+    expires: expires_at
+  finish:
+    tool: login_finish
+    argument: code
