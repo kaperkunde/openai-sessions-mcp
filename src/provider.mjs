@@ -80,7 +80,7 @@ export class Provider{
   const t=this.d.tasks[s.lastTask];if(!t)return null;
   if(running.has(t.status.state))return s.interruptAsked?"Codex cloud cannot cancel a turn, so it goes on: stop it in Codex cloud.":null;
   if(t.wait==="native")return (t.need==="question"?"Codex cloud asked a question":"Codex cloud asked for an approval or input")+", which its CLI neither shows nor answers: open the thread in Codex cloud.";
-  if(t.wait==="uncertain")return "The turn's end could not be confirmed: read the thread in Codex cloud before sending more. Nothing is retried.";
+  if(t.wait==="uncertain")return "The turn's end could not be confirmed"+(t.diagnostic?" ("+t.diagnostic+")":"")+": inspect Codex cloud before sending more. Nothing is retried.";
   if(t.wait==="auth")return "Codex cloud was signed out, so the last message was not submitted.";
   if(t.wait==="repo")return "No repository was named yet (an A2A start): nothing was submitted.";
   return null;
@@ -163,7 +163,7 @@ export class Provider{
   }catch(e){
    if(!accepted&&e.kind==="auth"){t.wait="auth";status(t,S.AUTH_REQUIRED,"Sign in to the authorized ChatGPT workspace (the sign-in page in PCP, or the dedicated Codex CLI home). Then resend the held message; nothing was submitted.");}
    else if(!accepted){status(t,S.FAILED,"Could not verify an authorized ChatGPT login. Nothing was submitted.");t.wait="uncertain";}
-   else {if(THREAD_ID.test(e.threadId)&&(!s.threadId||s.threadId===e.threadId)){s.threadId=e.threadId;this.noteStart(s,t);}t.wait=e.kind==="input"?"native":"uncertain";if(t.wait==="native")t.need=e.need??"permission";status(t,S.INPUT_REQUIRED,e.kind==="input"?"Codex Cloud requires native input or approval. Open Codex Cloud; this provider cannot answer it.":"Cloud work may be submitted or incomplete. Inspect native Codex Cloud before any retry; the provider will not retry automatically.");}
+   else {if(e instanceof CliFailure&&e.diagnostic)t.diagnostic=e.diagnostic;if(THREAD_ID.test(e.threadId)&&(!s.threadId||s.threadId===e.threadId)){s.threadId=e.threadId;this.noteStart(s,t);}t.wait=e.kind==="input"?"native":"uncertain";if(t.wait==="native")t.need=e.need??"permission";status(t,S.INPUT_REQUIRED,e.kind==="input"?"Codex Cloud requires native input or approval. Open Codex Cloud; this provider cannot answer it.":"Cloud work may be submitted or incomplete. Inspect native Codex Cloud before any retry; the provider will not retry automatically.");}
   }finally{s.updatedAt=now();delete s.interruptAsked;(t.metadata[CODEX_META]??={}).sessionState=t.status.state;this.store.save();}
  }
 

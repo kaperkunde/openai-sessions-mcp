@@ -5,7 +5,17 @@ import {createInterface} from "node:readline";
 export const CLOUD_ENV_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*(?:~[A-Za-z0-9][A-Za-z0-9_-]*)?$/;
 export const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export class CliFailure extends Error {
-  constructor(kind, message, uncertain = false, threadId = null, need = null) { super(message); this.kind=kind; this.uncertain=uncertain; this.threadId=threadId; this.need=need; }
+  constructor(kind, message, uncertain = false, threadId = null, need = null, diagnostic = null) { super(message); this.kind=kind; this.uncertain=uncertain; this.threadId=threadId; this.need=need; this.diagnostic=diagnostic; }
+}
+// Classify only fixed categories, never retain or return raw stderr, URLs, tokens or response bodies.
+export function cloudFailureCategory(stderr){
+ if(/unrecognized subcommand|unexpected argument|invalid value.*--env|Usage: codex/i.test(stderr))return "CLI arguments rejected";
+ if(/(?:environment|configuration).*(?:not found|not available|invalid|unpublished|does not exist)|(?:invalid|unknown) (?:saved )?environment/i.test(stderr))return "Saved environment rejected or unavailable";
+ if(/rate limit|quota|ordinary usage|spend control|credits|HTTP (?:429|402)|status (?:429|402)/i.test(stderr))return "Cloud quota or spend restriction";
+ if(/HTTP (?:401|403)|status (?:401|403)|unauthorized|forbidden|not authenticated|sign in|not signed in/i.test(stderr))return "Cloud authentication or access rejected";
+ if(/TLS|certificate|DNS|network|connection|transport|timed out|timeout|could not connect/i.test(stderr))return "Cloud transport failure";
+ if(/JSON-RPC|invalid params|preflight|not supported/i.test(stderr))return "Cloud request rejected";
+ return "Unclassified CLI failure";
 }
 // What a native stop waits on. The CLI only says so in words: a line that names
 // an approval or permission is a permission prompt, one that names only input,
@@ -82,8 +92,8 @@ export class CloudCli {
         if(/check cloud thread .*before retrying submission/i.test(stderr))return finish(new CliFailure("uncertain","Cloud submission outcome is uncertain; inspect the native thread before retrying.",true,threadId));
         const need=nativeNeed(stderr);
         if(need)return finish(new CliFailure("input","Codex Cloud requires your input or approval. Continue in the native Codex Cloud UI; this provider cannot answer it.",true,threadId,need));
-        if(callbackFailed||malformed)return finish(new CliFailure("uncertain","Cloud event stream could not be processed completely; inspect the native thread.",true));
-        if(code!==0)return finish(new CliFailure("uncertain","Codex Cloud command failed after launch; work may have been submitted. Inspect the native thread before retrying.",true));
+        if(callbackFailed||malformed)return finish(new CliFailure("uncertain","Cloud event stream could not be processed completely; inspect the native thread.",true,threadId,null,"Cloud event stream not understood"));
+        if(code!==0)return finish(new CliFailure("uncertain","Codex Cloud command failed after launch; work may have been submitted. Inspect the native thread before retrying.",true,threadId,null,cloudFailureCategory(stderr)));
         finish(null,{exitCode:code});
       });
     });

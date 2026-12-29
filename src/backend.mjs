@@ -24,7 +24,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   if(late)return "Codex cloud has not confirmed the submission yet: read session_status, and do not send it again.";
   if(t.wait==="auth")throw new SignedOut("Codex cloud is signed out. Nothing was submitted.");
   if(t.status.state===S.FAILED)throw new BackendFailure("Could not verify the ChatGPT login. Nothing was submitted.");
-  if(t.wait==="uncertain")throw new BackendFailure("Cloud submission could not be confirmed. It may have been submitted: inspect Codex cloud, and do not send it again.");
+  if(t.wait==="uncertain")throw new BackendFailure("Cloud submission could not be confirmed"+(t.diagnostic?" ("+t.diagnostic+")":"")+". It may have been submitted: inspect Codex cloud, and do not send it again.");
   return provider.pendingNote(s);
  }
  const backend={

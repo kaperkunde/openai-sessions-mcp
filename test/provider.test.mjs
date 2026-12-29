@@ -1,7 +1,7 @@
 import {test} from "vitest";
 import assert from "node:assert/strict";
 import {Provider,Store,URI} from "../src/provider.mjs";
-import {CloudCli,CliFailure,cloudCommand,isolatedEnv} from "../src/cli.mjs";
+import {CloudCli,CliFailure,cloudCommand,isolatedEnv,cloudFailureCategory} from "../src/cli.mjs";
 import {createServer} from "../src/server.mjs";
 const thread="11111111-2222-4333-8444-555555555555";
 const environments=[{id:"saved_test",repo:"owner/repo",branch:"main"}];
@@ -22,6 +22,13 @@ class Fake{
    emit({type:"turn.completed",usage:{input_tokens:1,output_tokens:1}});
  }
 }
+test("CLI failures have fixed redacted categories, not arbitrary stderr",()=>{
+ assert.equal(cloudFailureCategory("TLS certificate error; synthetic-secret-marker"),"Cloud transport failure");
+ assert.equal(cloudFailureCategory("saved environment not found: synthetic-secret-marker"),"Saved environment rejected or unavailable");
+ assert.equal(cloudFailureCategory("HTTP 403 synthetic-secret-marker"),"Cloud authentication or access rejected");
+ assert.equal(cloudFailureCategory("HTTP 429 synthetic-secret-marker"),"Cloud quota or spend restriction");
+ assert.equal(cloudFailureCategory("unexpected arbitrary data synthetic-secret-marker"),"Unclassified CLI failure");
+});
 test("explicit Cloud-only argv and credentials excluded",()=>{
  assert.deepEqual(cloudCommand({environmentId:"saved_test"}),["exec","--cloud","--env","saved_test","--json","-"]);
  assert.deepEqual(cloudCommand({threadId:thread}),["exec","resume","--cloud","--json",thread,"-"]);
