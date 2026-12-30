@@ -23,6 +23,7 @@ class Fake{
  }
 }
 test("CLI failures have fixed redacted categories, not arbitrary stderr",()=>{
+ assert.equal(cloudFailureCategory("Not inside a trusted directory and --skip-git-repo-check was not specified. synthetic-secret-marker"),"Local Git-directory preflight failed");
  assert.equal(cloudFailureCategory("TLS certificate error; synthetic-secret-marker"),"Cloud transport failure");
  assert.equal(cloudFailureCategory("saved environment not found: synthetic-secret-marker"),"Saved environment rejected or unavailable");
  assert.equal(cloudFailureCategory("HTTP 403 synthetic-secret-marker"),"Cloud authentication or access rejected");
@@ -30,9 +31,9 @@ test("CLI failures have fixed redacted categories, not arbitrary stderr",()=>{
  assert.equal(cloudFailureCategory("unexpected arbitrary data synthetic-secret-marker"),"Unclassified CLI failure");
 });
 test("explicit Cloud-only argv and credentials excluded",()=>{
- assert.deepEqual(cloudCommand({environmentId:"saved_test"}),["exec","--cloud","--env","saved_test","--json","-"]);
- assert.deepEqual(cloudCommand({threadId:thread}),["exec","resume","--cloud","--json",thread,"-"]);
- assert.deepEqual(cloudCommand({environmentId:"11111111-2222-4333-8444-555555555555~asenvcfg_fixture"}),["exec","--cloud","--env","11111111-2222-4333-8444-555555555555~asenvcfg_fixture","--json","-"]);
+ assert.deepEqual(cloudCommand({environmentId:"saved_test"}),["exec","--cloud","--env","saved_test","--skip-git-repo-check","--json","-"]);
+ assert.deepEqual(cloudCommand({threadId:thread}),["exec","resume","--cloud","--skip-git-repo-check","--json",thread,"-"]);
+ assert.deepEqual(cloudCommand({environmentId:"11111111-2222-4333-8444-555555555555~asenvcfg_fixture"}),["exec","--cloud","--env","11111111-2222-4333-8444-555555555555~asenvcfg_fixture","--skip-git-repo-check","--json","-"]);
  assert.throws(()=>cloudCommand({environmentId:"--bad value"}));assert.throws(()=>cloudCommand({environmentId:"account~--bad"}));assert.throws(()=>cloudCommand({threadId:"--last"}));
  assert.deepEqual(isolatedEnv({PATH:"x",OPENAI_API_KEY:"secret",CODEX_API_KEY:"secret",CODEX_ACCESS_TOKEN:"secret",CODEX_WORKLOAD_IDENTITY_PROVIDER:"secret",HOME:"home"},"dedicated"),{PATH:"x",HOME:"home",CODEX_HOME:"dedicated"});
 });
@@ -120,10 +121,16 @@ test("process-level fake executable verifies JSONL, stdin, native handoff and un
  try{
   const binary=path.join(directory,"fake-codex");
   await fs.copyFile(new URL("./fake-codex.mjs.fixture",import.meta.url),binary);await fs.chmod(binary,0o700);
-  const cli=new CloudCli({binary,codexHome:path.join(directory,"home"),env:{...process.env,OPENAI_API_KEY:"fake-key",CODEX_API_KEY:"fake-key"},timeoutMs:10000});
+  const cli=new CloudCli({binary,cwd:directory,codexHome:path.join(directory,"home"),env:{...process.env,OPENAI_API_KEY:"fake-key",CODEX_API_KEY:"fake-key"},timeoutMs:10000});
   const p=new Provider({cli,environments});
   const a=(await p.rpc("SendMessage",start("real-fixture","hello"))).task;assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(a.artifacts[0].parts[0].text,"Result: hello");
   const b=(await p.rpc("SendMessage",message("r","resume",{contextId:a.contextId}))).task;assert.equal(b.artifacts[0].parts[0].text,"Result: resume");
+  await assert.rejects(cli.run({environmentId:"saved_test",prompt:"git-preflight"},()=>assert.fail("preflight returned a Cloud event")),error=>{
+   assert.equal(error.diagnostic,"Local Git-directory preflight failed");
+   assert.equal(error.uncertain,true);
+   assert.doesNotMatch(error.message,/synthetic-secret-marker/);
+   return true;
+  });
   const c=(await p.rpc("SendMessage",start("native-fixture","native"))).task;assert.equal(c.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(c.metadata[URI].start.nativeId,thread);
   const d=(await p.rpc("SendMessage",start("uncertain-fixture","uncertain"))).task;assert.equal(d.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(d.metadata[URI].start.nativeId,thread);
   const e=(await p.rpc("SendMessage",start("bad-fixture","bad"))).task;assert.equal(e.status.state,"TASK_STATE_INPUT_REQUIRED");

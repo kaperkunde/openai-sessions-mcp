@@ -9,6 +9,7 @@ export class CliFailure extends Error {
 }
 // Classify only fixed categories, never retain or return raw stderr, URLs, tokens or response bodies.
 export function cloudFailureCategory(stderr){
+ if(stderr.includes("Not inside a trusted directory and --skip-git-repo-check was not specified."))return "Local Git-directory preflight failed";
  if(/unrecognized subcommand|unexpected argument|invalid value.*--env|Usage: codex/i.test(stderr))return "CLI arguments rejected";
  if(/(?:environment|configuration).*(?:not found|not available|invalid|unpublished|does not exist)|(?:invalid|unknown) (?:saved )?environment/i.test(stderr))return "Saved environment rejected or unavailable";
  if(/rate limit|quota|ordinary usage|spend control|credits|HTTP (?:429|402)|status (?:429|402)/i.test(stderr))return "Cloud quota or spend restriction";
@@ -26,14 +27,16 @@ export function nativeNeed(stderr) {
   return /approval|permission/i.test(line) ? "permission" : "question";
 }
 export function cloudCommand({environmentId, threadId}) {
+  // The controller runs from private state, not the remote repository checkout.
+  // The saved Cloud environment and native thread still select the remote target.
   if (threadId) {
     if (!THREAD_ID.test(threadId)) throw new CliFailure("invalid", "Cloud resume requires a thread UUID");
-    return ["exec","resume","--cloud","--json",threadId,"-"];
+    return ["exec","resume","--cloud","--skip-git-repo-check","--json",threadId,"-"];
   }
   if (typeof environmentId!=="string" || environmentId.length>200 || !CLOUD_ENV_ID.test(environmentId)) {
     throw new CliFailure("invalid","An explicitly configured saved Cloud environment is required");
   }
-  return ["exec","--cloud","--env",environmentId,"--json","-"];
+  return ["exec","--cloud","--env",environmentId,"--skip-git-repo-check","--json","-"];
 }
 export function isolatedEnv(source, codexHome) {
   // Do not forward API keys, access/workload tokens, or arbitrary connector credentials.
