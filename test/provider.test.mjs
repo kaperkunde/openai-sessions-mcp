@@ -62,6 +62,18 @@ test("common alias maps to exact account-qualified saved Cloud ID",async()=>{
  assert.equal(cli.calls[1].threadId,thread);
  assert.throws(()=>new Provider({cli,environments:[{...environments[0],nativeId:"account~--bad"}]}));
 });
+test("default project is automatic only for omitted branch; explicit branches require saved mapping",async()=>{
+ const cli=new Fake(),p=new Provider({cli,environments});
+ const env=p.env({repo:"owner/other"});assert.equal(env.id,"codex_default");
+ assert.equal(env.branch,undefined);assert.equal(p.env({repo:"owner/repo"}).id,"saved_test");
+ for(const branch of ["main","feature"])assert.throws(()=>p.env({repo:"owner/other",branch}),/exact repository/);
+ assert.throws(()=>p.env({repo:"owner/other",environmentId:"unknown"}));
+ const a=(await p.rpc("SendMessage",message("default","task",{metadata:{[URI]:{repo:"owner/other"}}}))).task;
+ assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(cli.calls[0].projectRepo,"owner/other");assert.equal(cli.calls[0].environmentId,undefined);
+ assert.deepEqual(cloudCommand({projectRepo:"owner/other"}),["exec","--cloud","--skip-git-repo-check","--json","-"]);
+ assert.throws(()=>cloudCommand({projectRepo:"owner/../bad"}));
+});
+
 test("missing repo asks then uses exact allowlisted environment; unsupported fields refused",async()=>{
  const cli=new Fake(),p=new Provider({cli,environments});
  let a=(await p.rpc("SendMessage",message("m","original work"))).task;
@@ -131,6 +143,7 @@ test("process-level fake executable verifies JSONL, stdin, native handoff and un
    assert.doesNotMatch(error.message,/synthetic-secret-marker/);
    return true;
   });
+  await cli.run({projectRepo:"owner/other",prompt:"check-default-project"},()=>{});
   const c=(await p.rpc("SendMessage",start("native-fixture","native"))).task;assert.equal(c.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(c.metadata[URI].start.nativeId,thread);
   const d=(await p.rpc("SendMessage",start("uncertain-fixture","uncertain"))).task;assert.equal(d.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(d.metadata[URI].start.nativeId,thread);
   const e=(await p.rpc("SendMessage",start("bad-fixture","bad"))).task;assert.equal(e.status.state,"TASK_STATE_INPUT_REQUIRED");

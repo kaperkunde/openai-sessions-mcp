@@ -51,7 +51,7 @@ test("/mcp needs the bearer and serves only what Codex has, reads apart from wri
    ["list_environments",true],["login_status",true],["login_start",false],["login_finish",false],
   ]);
   assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","signin"]);
-  assert.deepEqual((await m.ok("list_environments")).environments,[{id:"saved_test",name:"owner/repo@main",kind:"codex_cloud"}]);
+  assert.deepEqual((await m.ok("list_environments")).environments,[{id:"saved_test",name:"owner/repo@main",kind:"codex_cloud"},{id:"codex_default",name:"Default Cloud project (repository default branch)",kind:"codex_cloud"}]);
  }finally{await m.close();}
 });
 

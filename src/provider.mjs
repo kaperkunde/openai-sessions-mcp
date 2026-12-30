@@ -6,7 +6,7 @@ import {readFileSync,writeFileSync,mkdirSync,renameSync} from "node:fs";
 import {dirname} from "node:path";
 import {clean,MAX_ITEM_CHARS,MAX_MESSAGE_CHARS,Refusal,NotFound} from "@kaperkunde/agent-sessions";
 import pkg from "../package.json" with {type:"json"};
-import {CliFailure,THREAD_ID,CLOUD_ENV_ID} from "./cli.mjs";
+import {CliFailure,THREAD_ID,CLOUD_ENV_ID,PROJECT_REPO} from "./cli.mjs";
 export const URI="urn:kaperkunde:a2a:coding-sessions:v1";
 export const VERSION=pkg.version;
 /** Where this provider's own fields go in _meta: not part of the protocol. */
@@ -23,7 +23,8 @@ const bad=m=>new RpcError(-32602,m);
 const no=m=>new RpcError(-32601,m);
 const missing=()=>new RpcError(-32001,"Task or session not found");
 const ID=/^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/;
-const nativeEnv=e=>e.nativeId??e.id;
+const DEFAULT_ID="codex_default";
+const nativeEnv=e=>e.project?undefined:e.nativeId??e.id;
 const REPO=/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const keys=(obj,allowed,label)=>{if(obj===undefined)return; if(!obj||typeof obj!=="object"||Array.isArray(obj))throw bad(label+" must be an object"); for(const k of Object.keys(obj))if(!allowed.includes(k))throw bad("Unknown "+label+" field: "+k);};
 function positive(v,d,max=100){if(v===undefined)return d;if(!Number.isInteger(v)||v<0||v>max)throw bad("Invalid count");return v;}
@@ -62,12 +63,12 @@ export class Store{
 export class Provider{
  constructor({cli,environments,store=new Store(),name="Codex cloud"}){
   this.cli=cli;this.store=store;this.d=store.data;this.environments=environments;this.name=name;this.jobs=new Map();this.locks=new Set();
-  if(!Array.isArray(environments)||environments.some(e=>typeof e.id!=="string"||!ID.test(e.id)||typeof nativeEnv(e)!=="string"||nativeEnv(e).length>200||!CLOUD_ENV_ID.test(nativeEnv(e))||!REPO.test(e.repo)||typeof e.branch!=="string"))throw Error("Invalid saved-environment allowlist");
+  if(!Array.isArray(environments)||environments.some(e=>typeof e.id!=="string"||e.id===DEFAULT_ID||!ID.test(e.id)||typeof nativeEnv(e)!=="string"||nativeEnv(e).length>200||!CLOUD_ENV_ID.test(nativeEnv(e))||!REPO.test(e.repo)||typeof e.branch!=="string"))throw Error("Invalid saved-environment allowlist");
   // Unknown completion after a restart is never retried automatically.
   for(const t of Object.values(this.d.tasks))if(running.has(t.status.state)){status(t,S.INPUT_REQUIRED,"Provider restarted while Cloud work may have been submitted. Inspect the native Cloud thread; no retry will be attempted.");t.wait="uncertain";}
   this.store.save();
  }
- card(url,bearer=true){return {name:this.name,description:"Plan-backed managed Codex Cloud; provider-tracked sessions only",version:VERSION,supportedInterfaces:[{url,protocolBinding:"JSONRPC",protocolVersion:"1.0"}],capabilities:{streaming:true,pushNotifications:false,extendedAgentCard:false,extensions:[{uri:URI,description:"Coding sessions (saved Cloud environments only; no native approval answering)",required:false,params:{methods:["sessions/list","sessions/get","sessions/status","sessions/interrupt","environments/list"],capabilities:["environments","signin"]}}]},...(bearer?{securitySchemes:{bearer:{httpAuthSecurityScheme:{scheme:"Bearer"}}},securityRequirements:[{schemes:{bearer:{list:[]}}}]}:{}),defaultInputModes:["text/plain"],defaultOutputModes:["text/plain"],skills:[{id:"coding-session",name:"Coding session",description:"Start and resume an authorized managed Codex Cloud session",tags:["coding","github","codex-cloud"]}]};}
+ card(url,bearer=true){return {name:this.name,description:"Plan-backed managed Codex Cloud; provider-tracked sessions only",version:VERSION,supportedInterfaces:[{url,protocolBinding:"JSONRPC",protocolVersion:"1.0"}],capabilities:{streaming:true,pushNotifications:false,extendedAgentCard:false,extensions:[{uri:URI,description:"Coding sessions (saved environments or default GitHub project; no native approval answering)",required:false,params:{methods:["sessions/list","sessions/get","sessions/status","sessions/interrupt","environments/list"],capabilities:["environments","signin"]}}]},...(bearer?{securitySchemes:{bearer:{httpAuthSecurityScheme:{scheme:"Bearer"}}},securityRequirements:[{schemes:{bearer:{list:[]}}}]}:{}),defaultInputModes:["text/plain"],defaultOutputModes:["text/plain"],skills:[{id:"coding-session",name:"Coding session",description:"Start and resume an authorized managed Codex Cloud session",tags:["coding","github","codex-cloud"]}]};}
 
  /* Sessions and their views, in the protocol's words (snake_case, null for unknown). */
  /** By its own id or the Cloud thread's. */
@@ -102,16 +103,20 @@ export class Provider{
   const cut=(e,max)=>({...e,...(e.text===undefined?{}:{text:clean(e.text,max)})});
   return {recent:page.map(e=>cut(e,MAX_ITEM_CHARS)),nextCursor:older.length>page.length&&page.length?String(page.at(-1).seq):null,messages:all.filter(e=>e.kind==="assistant").slice(0,messages).map(({seq,at,text})=>cut({seq,at,text},MAX_MESSAGE_CHARS)),lastEventAt:all[0]?.at??null};
  }
- environmentList(limit){return this.environments.slice(0,limit).map(e=>({id:e.id,name:e.name??e.repo+"@"+e.branch,kind:"codex_cloud"}));}
+ environmentList(limit){return [...this.environments.map(e=>({id:e.id,name:e.name??e.repo+"@"+e.branch,kind:"codex_cloud"})),{id:DEFAULT_ID,name:"Default Cloud project (repository default branch)",kind:"codex_cloud"}].slice(0,limit);}
 
  /* Turns. */
  env(meta){
-   if(!meta.repo)return null;const branch=meta.branch??"main";
-   const matches=this.environments.filter(e=>e.repo===meta.repo&&e.branch===branch&&(!meta.environmentId||e.id===meta.environmentId));
-   if(matches.length!==1)throw new Refusal("Choose a saved Cloud environment configured for this exact repository and branch (list_environments)");return matches[0];
+   if(!meta.repo)return null;
+   const matches=this.environments.filter(e=>e.repo.toLowerCase()===meta.repo.toLowerCase()&&(meta.branch===undefined||e.branch===meta.branch)&&(!meta.environmentId||e.id===meta.environmentId));
+   if(matches.length===1)return matches[0];
+   if(matches.length>1)throw new Refusal("Multiple saved Cloud environments match; choose an environment id.");
+   if(meta.branch!==undefined||meta.environmentId&&meta.environmentId!==DEFAULT_ID)throw new Refusal("Choose a saved Cloud environment configured for this exact repository and branch (list_environments); automatic projects cannot select an explicit branch.");
+   if(!PROJECT_REPO.test(meta.repo))throw new Refusal("Default Cloud project requires a valid GitHub owner/name.");
+   return {id:DEFAULT_ID,repo:meta.repo,project:true};
  }
  create(env,title){
-  const s={id:randomUUID(),seq:0,lastEnd:0,createdAt:now(),title,updatedAt:now(),...(env?{repo:env.repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env)}:{})};this.d.sessions[s.id]=s;return s;
+  const s={id:randomUUID(),seq:0,lastEnd:0,createdAt:now(),title,updatedAt:now(),...(env?{repo:env.repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env),projectRepo:env.project?env.repo:undefined}:{})};this.d.sessions[s.id]=s;return s;
  }
  /** Why a new turn cannot go in now, or null. */
  blocked(s){
@@ -157,7 +162,7 @@ export class Provider{
    // Explicit auth gate before starting/resuming. Failure here is safe to retry.
    await this.cli.auth();
    accepted=true;status(t,S.WORKING);this.store.save();
-   await this.cli.run({environmentId:s.nativeEnvironmentId??s.environmentId,threadId:s.threadId,prompt:t.request.text},event=>{this.absorb(s,t,event,turn);first();});
+   await this.cli.run({environmentId:s.projectRepo?undefined:s.nativeEnvironmentId??s.environmentId,projectRepo:s.projectRepo,threadId:s.threadId,prompt:t.request.text},event=>{this.absorb(s,t,event,turn);first();});
    if(!turn.completed||turn.failed||!s.threadId||!turn.replies.size)throw new CliFailure("uncertain","Cloud completion could not be confirmed with a final reply. Inspect native Cloud before retrying.",true);
    this.complete(s,t,[...turn.replies.values()].at(-1));
   }catch(e){
@@ -177,7 +182,7 @@ export class Provider{
    if(this.locks.has(s.id))throw bad("Session is already working");
    if(t.wait==="repo"){
     let repo=meta.repo,branch=meta.branch;if(!repo){const match=/^([\w.-]+\/[\w.-]+)(?:@(.+))?$/.exec(text.trim());if(!match)throw bad("Reply with owner/name or owner/name@branch");repo=match[1];branch=match[2];}
-    const selected={...t.request.meta,...meta,repo,...(branch?{branch}:{})};const env=this.env(selected);Object.assign(s,{repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env)});t.wait=undefined;
+    const selected={...t.request.meta,...meta,repo,...(branch?{branch}:{})};const env=this.env(selected);Object.assign(s,{repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env),projectRepo:env.project?env.repo:undefined});t.wait=undefined;
    } else if(t.wait==="auth") {
     if(Object.keys(meta).length)throw bad("Retry the held request without changing its environment");
     t.request.text=text;this.event(s,t,"user",text);t.history.push({messageId:m.messageId,role:"ROLE_USER",contextId:s.id,taskId:t.id,parts:[{text}]});

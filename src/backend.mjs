@@ -30,8 +30,10 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
  const backend={
   provider:{kind:"codex_cloud",name:"Codex cloud",version:VERSION},
   limits:{extra_repos:0},
+  // Shared protocol >= next release must preserve branch omission.
+  providerDefaultBranch:true,
   notes:{
-   start_session:"Codex runs only in the saved environments the operator listed, each bound to one repository and branch (list_environments).",
+   start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. No local repository is cloned.",
    send_message:"Codex cloud takes a message only once the previous turn is confirmed complete.",
    interrupt_session:"Codex cloud cannot cancel a turn: it answers acknowledged: false and the turn goes on; stop it in Codex cloud.",
   },
