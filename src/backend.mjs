@@ -1,6 +1,6 @@
 // The Agent Sessions provider seam over the Codex Cloud provider: only what
 // Codex has. No prompts (the CLI cannot answer them), side questions, archive,
-// rename, models, usage, priority, connectors or extra repositories.
+// rename, models, token usage, priority, connectors or extra repositories.
 import {randomUUID} from "node:crypto";
 import {BackendFailure,markStarted,Refusal,SignedOut} from "@kaperkunde/agent-sessions";
 import {CODEX_URL,LIST_NOTE,S,VERSION} from "./provider.mjs";
@@ -71,6 +71,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
    return {sessionId:s.id,url:CODEX_URL,title:s.title,environmentId:env.id,launchId:null,repos:[env.repo],connectors:[],listed:true,note};
   },
   environments:{async list(limit){return provider.environmentList(limit);}},
+  usage:{async plan(){try{return await provider.cli.planUsage();}catch{throw new BackendFailure("Cannot verify included ChatGPT plan usage; no usable allowance is reported.");}}},
  };
  if(signin)backend.signin=signin;
  return backend;

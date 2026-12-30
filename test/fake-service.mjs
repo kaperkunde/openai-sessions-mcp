@@ -1,13 +1,14 @@
 // The conformance suite's harness: the real provider and backend over a fake
 // Codex CLI, with a session's work staged event by event, as the CLI streams it.
 import {randomUUID} from "node:crypto";
+import {planFixture} from "./usage-fixture.mjs";
 import {codexBackend} from "../src/backend.mjs";
 import {Provider,S} from "../src/provider.mjs";
 import {CodexSignIn} from "../src/signin.mjs";
 
 export function fakeService(){
  // A turn the backend starts is taken by Cloud and then keeps running.
- const cli={async auth(){},async run(spec,emit){emit({type:"thread.started",thread_id:spec.threadId??randomUUID()});await new Promise(()=>{});}};
+ const cli={async auth(){},async planUsage(){return planFixture();},async run(spec,emit){emit({type:"thread.started",thread_id:spec.threadId??randomUUID()});await new Promise(()=>{});}};
  const provider=new Provider({cli,environments:[{id:"saved_test",repo:"kaperkunde/pcp",branch:"main"}]});
  const backend=codexBackend(provider,{signin:new CodexSignIn({cli})});
  const current=id=>{const s=provider.session(id);return [s,provider.task(s.lastTask),s.turn];};
