@@ -24,7 +24,7 @@ jobs:
       - name: Fixture tests on the packaged Node runtime
         env:
           NODE_IMAGE: ${{ steps.base.outputs.node_image }}
-        run: docker run --rm -v "$PWD:/src:ro" "$NODE_IMAGE" sh -ec 'cp -r /src /tmp/app && cd /tmp/app && npm ci --ignore-scripts --no-fund --no-audit && npm test' 
+        run: docker run --rm -v "$PWD:/src:ro" "$NODE_IMAGE" sh -ec 'apt-get update -qq && apt-get install -y --no-install-recommends git && cp -r /src /tmp/app && cd /tmp/app && npm ci --ignore-scripts --no-fund --no-audit && npm test' 
       - name: Build and verify real container entrypoint (no credentials or Cloud calls)
         env:
           NODE_IMAGE: ${{ steps.base.outputs.node_image }}

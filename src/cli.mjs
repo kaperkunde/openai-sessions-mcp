@@ -1,5 +1,8 @@
 // Official managed Codex Cloud CLI (0.180.0). Never invoke local exec or a paid API key.
-import {spawn} from "node:child_process";
+import {spawn,execFileSync,execFile} from "node:child_process";
+import {mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {createInterface} from "node:readline";
 import {readPlanUsage} from "./usage.mjs";
 // Native Cloud configuration IDs may be account-qualified (owner~asenvcfg_...).
@@ -12,6 +15,7 @@ export class CliFailure extends Error {
 export function cloudFailureCategory(stderr){
  if(stderr.includes("Not inside a trusted directory and --skip-git-repo-check was not specified."))return "Local Git-directory preflight failed";
  if(/unrecognized subcommand|unexpected argument|invalid value.*--env|Usage: codex/i.test(stderr))return "CLI arguments rejected";
+ if(/(?:github|repository).*(?:not found|not authorized|access denied|permission denied|not connected)/i.test(stderr))return "GitHub repository access rejected or unavailable";
  if(/(?:environment|configuration).*(?:not found|not available|invalid|unpublished|does not exist)|(?:invalid|unknown) (?:saved )?environment/i.test(stderr))return "Saved environment rejected or unavailable";
  if(/rate limit|quota|ordinary usage|spend control|credits|HTTP (?:429|402)|status (?:429|402)/i.test(stderr))return "Cloud quota or spend restriction";
  if(/HTTP (?:401|403)|status (?:401|403)|unauthorized|forbidden|not authenticated|sign in|not signed in/i.test(stderr))return "Cloud authentication or access rejected";
@@ -27,12 +31,38 @@ export function nativeNeed(stderr) {
   if (!line) return null;
   return /approval|permission/i.test(line) ? "permission" : "question";
 }
-export function cloudCommand({environmentId, threadId}) {
+export const PROJECT_REPO = /^(?!.*\.git$)[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/i;
+// Only GitHub's public HEAD can be verified without a new credential. This is
+// the default at preflight, not a native pinned branch or a private repo probe.
+export function parsePublicDefaultHead(output){
+ const lines=String(output).trim().split(/\r?\n/);
+ if(lines.length!==2)return null;
+ const match=/^ref: refs\/heads\/([A-Za-z0-9][A-Za-z0-9._/-]{0,199})\tHEAD$/.exec(lines[0]);
+ if(!match||match[1].includes("..")||! /^(?:[0-9a-f]{40}|[0-9a-f]{64})\tHEAD$/.test(lines[1]))return null;
+ return match[1];
+}
+export async function publicDefaultBranch(repo,source,run=execFile){
+ if(typeof repo!=="string"||!PROJECT_REPO.test(repo))return null;
+ let dir;
+ try{
+  dir=mkdtempSync(join(tmpdir(),"codex-public-head-"));
+  const env={PATH:source.PATH??"/usr/bin:/bin",HOME:dir,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_COUNT:"0",GIT_TERMINAL_PROMPT:"0",GIT_ASKPASS:"/bin/false",SSH_ASKPASS:"/bin/false"};
+  for(const key of ["SSL_CERT_FILE","SSL_CERT_DIR"])if(typeof source[key]==="string")env[key]=source[key];
+  const args=["-c","credential.helper=","-c","http.followRedirects=false","-c","protocol.allow=never","-c","protocol.https.allow=always","ls-remote","--symref","--","https://github.com/"+repo.toLowerCase(),"HEAD"];
+  const out=await new Promise(resolve=>run("git",args,{cwd:dir,env,timeout:10000,maxBuffer:16384,encoding:"utf8"},(error,stdout)=>resolve(error?null:stdout)));
+  return out===null?null:parsePublicDefaultHead(out);
+ }catch{return null;}finally{if(dir)rmSync(dir,{recursive:true,force:true});}
+}
+export function cloudCommand({environmentId, threadId, projectRepo}) {
   // The controller runs from private state, not the remote repository checkout.
   // The saved Cloud environment and native thread still select the remote target.
   if (threadId) {
     if (!THREAD_ID.test(threadId)) throw new CliFailure("invalid", "Cloud resume requires a thread UUID");
     return ["exec","resume","--cloud","--skip-git-repo-check","--json",threadId,"-"];
+  }
+  if(projectRepo!==undefined){
+    if(environmentId!==undefined||typeof projectRepo!=="string"||!PROJECT_REPO.test(projectRepo))throw new CliFailure("invalid","Default Cloud project requires a valid GitHub owner/name and no saved environment");
+    return ["exec","--cloud","--skip-git-repo-check","--json","-"];
   }
   if (typeof environmentId!=="string" || environmentId.length>200 || !CLOUD_ENV_ID.test(environmentId)) {
     throw new CliFailure("invalid","An explicitly configured saved Cloud environment is required");
@@ -51,6 +81,7 @@ export class CloudCli {
   constructor({binary="codex",codexHome,cwd,timeoutMs=3600000,env=process.env}) {
     this.binary=binary; this.env=isolatedEnv(env,codexHome); this.cwd=cwd; this.timeoutMs=timeoutMs;
   }
+  async publicDefaultBranch(repo){return publicDefaultBranch(repo,this.env);}
   async planUsage(){return readPlanUsage(this);}
   async auth() {
     return await new Promise((resolve,reject)=>{
@@ -70,8 +101,19 @@ export class CloudCli {
   }
   async run(spec,onEvent) {
     const args=cloudCommand(spec);
+    let projectDir;
+    try{
+      if(!spec.threadId&&spec.projectRepo){
+        projectDir=mkdtempSync(join(tmpdir(),"codex-project-"));
+        const gitEnv={PATH:this.env.PATH??"/usr/bin:/bin",HOME:projectDir,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null"};
+        try{
+          execFileSync("git",["init","--quiet","--template="],{cwd:projectDir,env:gitEnv,stdio:"ignore",timeout:10000});
+          execFileSync("git",["remote","add","origin","https://github.com/"+spec.projectRepo],{cwd:projectDir,env:gitEnv,stdio:"ignore",timeout:10000});
+        }catch{throw new CliFailure("invalid","Could not prepare credential-free local project metadata. Nothing was submitted.");}
+      }
     return await new Promise((resolve,reject)=>{
-      const p=spawn(this.binary,args,{env:this.env,cwd:this.cwd,stdio:["pipe","pipe","pipe"]});
+      const childEnv=projectDir?{...this.env,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_COUNT:"0"}:this.env;
+      const p=spawn(this.binary,args,{env:childEnv,cwd:projectDir??this.cwd,stdio:["pipe","pipe","pipe"]});
       let done=false,stderr="",malformed=false,callbackFailed=false;
       p.stderr.on("data",b=>{stderr=(stderr+b.toString()).slice(-8192);});
       const lines=createInterface({input:p.stdout,crlfDelay:Infinity});
@@ -102,5 +144,6 @@ export class CloudCli {
         finish(null,{exitCode:code});
       });
     });
+    }finally{if(projectDir)rmSync(projectDir,{recursive:true,force:true});}
   }
 }

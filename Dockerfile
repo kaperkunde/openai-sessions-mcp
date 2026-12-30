@@ -3,7 +3,7 @@ ARG NODE_IMAGE=node:24-bookworm-slim
 FROM ${NODE_IMAGE}
 WORKDIR /app
 # Codex uses the operating-system trust store for the OAuth token exchange.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
     && rm -rf /var/lib/apt/lists/*
 COPY vendor/codex/package*.json /opt/codex-cli/
 RUN npm ci --prefix /opt/codex-cli --omit=dev --ignore-scripts --no-fund --no-audit \
