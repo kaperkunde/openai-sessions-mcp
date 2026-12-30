@@ -92,6 +92,20 @@ test("shared MCP preserves omitted branch and starts default project without sav
  }finally{await m.close();}
 });
 
+test("MCP denies unverified or exhausted allowance before Cloud start and follow-up",async()=>{
+ const cli=new Fake(),m=await connected(cli);
+ const start={repo:"owner/repo",task:"read only"};
+ try{
+  cli.planUsage=async()=>{throw Error("synthetic private diagnostic");};
+  const denied=await m.call("start_session",start);assert.equal(m.code(denied),"refused");assert.equal(cli.calls.length,0);
+  assert.match(denied.content[0].text,/Nothing was submitted/);assert.doesNotMatch(JSON.stringify(denied),/synthetic private diagnostic|Session .* started/);
+  cli.planUsage=async()=>planFixture();const {session_id}=await m.ok("start_session",start);assert.equal(cli.calls.length,1);
+  cli.planUsage=async()=>{const p=planFixture();p.weekly[0].used_percent=100;return p;};
+  assert.equal((await m.ok("plan_usage")).weekly[0].used_percent,100);
+  const follow=await m.call("send_message",{session_id,message:"again"});assert.equal(m.code(follow),"refused");assert.equal(cli.calls.length,1);
+  cli.planUsage=async()=>planFixture();await m.ok("send_message",{session_id,message:"fresh explicit request"});assert.equal(cli.calls.length,2);assert.equal(cli.calls[1].threadId,thread);
+ }finally{await m.close();}
+});
 test("interrupt is never acknowledged, and a busy session takes no message",async()=>{
  const cli=new Fake();cli.next="hang";const m=await connected(cli);
  try{

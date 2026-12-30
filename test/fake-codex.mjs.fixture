@@ -2,6 +2,24 @@
 import {execFileSync} from "node:child_process";
 const argv=process.argv.slice(2);
 if(argv.join(" ")==="login status"){console.log("Logged in using ChatGPT");process.exit(0);}
+if(argv.join(" ")==="app-server --forced-login-method chatgpt --stdio"){
+ const {createInterface}=await import("node:readline");
+ if(["OPENAI_API_KEY","CODEX_API_KEY","CODEX_ACCESS_TOKEN"].some(k=>process.env[k]))process.exit(9);
+ const lines=createInterface({input:process.stdin});let initialized=false;
+ const now=Math.floor(Date.now()/1000);
+ const snapshot={limitId:"codex",planType:"team",spendControlReached:false,rateLimitReachedType:null,credits:{hasCredits:false,unlimited:false},primary:{usedPercent:12,windowDurationMins:300,resetsAt:now+3600},secondary:{usedPercent:2,windowDurationMins:10080,resetsAt:now+86400}};
+ for await(const line of lines){
+  const x=JSON.parse(line);
+  if(x.method==="initialized"){initialized=true;continue;}
+  let result;
+  if(x.id===1&&x.method==="initialize")result={};
+  else if(initialized&&x.id===2&&x.method==="account/read"&&x.params.refreshToken===false)result={account:{type:"chatgpt",planType:"team"}};
+  else if(x.id===3&&x.method==="account/rateLimits/read")result={ordinaryUsageAllowed:true,rateLimits:snapshot,rateLimitsByLimitId:{codex:snapshot}};
+  else process.exit(9);
+  console.log(JSON.stringify({id:x.id,result}));
+ }
+ process.exit(0);
+}
 if(!argv.includes("--cloud")||!argv.includes("--json")||["OPENAI_API_KEY","CODEX_API_KEY","CODEX_ACCESS_TOKEN"].some(k=>process.env[k])){console.error("NOT CLOUD");process.exit(9);}
 if(!argv.includes("--skip-git-repo-check")){console.error("Not inside a trusted directory and --skip-git-repo-check was not specified.");process.exit(1);}
 let prompt="";for await(const chunk of process.stdin)prompt+=chunk;

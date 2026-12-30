@@ -29,6 +29,16 @@ export function normalizePlanUsage(accountResult,rateResult,now=Date.now()){
  if(limits.rateLimitReachedType!==null&&Math.max(five_hour.used_percent,seven_day.used_percent)!==100)throw unavailable();
  return {five_hour,weekly:[seven_day],extra_usage:{enabled:false,used_percent:null,used_credits:null,monthly_limit:null}};
 }
+// A displayable full window is not permission to start. Every turn reads fresh
+// official account usage; never let a missing/ambiguous result admit work.
+export async function requireIncludedUsage(cli,now=()=>Date.now()){
+ let plan;
+ try{plan=await cli.planUsage();}catch{throw unavailable();}
+ const validWindow=(window,key)=>window?.key===key&&typeof window.used_percent==="number"&&Number.isFinite(window.used_percent)&&window.used_percent>=0&&window.used_percent<100&&
+  typeof window.resets_at==="string"&&Date.parse(window.resets_at)>now();
+ if(!validWindow(plan?.five_hour,"five_hour")||!Array.isArray(plan?.weekly)||plan.weekly.length!==1||
+    !validWindow(plan.weekly[0],"seven_day")||plan.extra_usage?.enabled!==false)throw unavailable();
+}
 export function readPlanUsage({binary,env,cwd},timeoutMs=15000){
  return new Promise((resolve,reject)=>{
   const p=spawn(binary,["app-server","--forced-login-method","chatgpt","--stdio"],{env,cwd,stdio:["pipe","pipe","ignore"]});

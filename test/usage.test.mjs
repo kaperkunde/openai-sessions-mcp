@@ -4,8 +4,8 @@ import {mkdtemp,writeFile,rm,chmod} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {CloudCli} from "../src/cli.mjs";
-import {normalizePlanUsage} from "../src/usage.mjs";
-import {usageFixture} from "./usage-fixture.mjs";
+import {normalizePlanUsage,requireIncludedUsage} from "../src/usage.mjs";
+import {usageFixture,planFixture} from "./usage-fixture.mjs";
 test("reported included plan maps only Codex shared windows and never identity",()=>{
  const now=Date.now(),{account,rate}=usageFixture(now);
  rate.rateLimitsByLimitId.other={...rate.rateLimits,primary:{...rate.rateLimits.primary,usedPercent:95}};
@@ -35,6 +35,17 @@ test("absence, unknown, paid-only, stale or blocked quota fail closed",()=>{
  }
  const exhausted=usageFixture(now);exhausted.rate.ordinaryUsageAllowed=false;exhausted.rate.rateLimits.primary.usedPercent=100;
  assert.equal(normalizePlanUsage(exhausted.account,exhausted.rate,now).five_hour.used_percent,100);
+});
+test("admission requires fresh, non-exhausted included windows and no extra usage",async()=>{
+ for(const modify of [
+  p=>p.five_hour.used_percent=100,p=>p.weekly[0].used_percent=100,p=>p.weekly=[],
+  p=>p.extra_usage.enabled=true,p=>p.extra_usage=null,p=>p.five_hour.resets_at=new Date(0).toISOString(),
+  p=>p.five_hour.used_percent=NaN,p=>p.weekly[0].key="other"
+ ]){
+  const p=planFixture();modify(p);await assert.rejects(requireIncludedUsage({planUsage:async()=>p}),/Cannot verify included/);
+ }
+ await assert.rejects(requireIncludedUsage({planUsage:async()=>{throw Error("raw secret");}}),/Cannot verify included/);
+ await requireIncludedUsage({planUsage:async()=>planFixture()});
 });
 test("official app-server RPC uses ChatGPT-only login and returns just fixed plan fields",async()=>{
  const d=await mkdtemp(join(tmpdir(),"codex-usage-fixture-")),binary=join(d,"fake-codex");
