@@ -21,9 +21,9 @@ Both are behind the same bearer token and share one session store.
 | `get_session` | read | Last observed, not a live Cloud poll |
 | `session_status` | read | State, events and replies of those sessions |
 | `plan_usage` | read | Included ChatGPT quota windows (5-hour and weekly), when verified from official account rate-limit RPC; no paid credit fallback |
-| `list_environments` | read | The operator's saved environments, each `owner/name@branch` |
+| `list_environments` | read | Saved environment bindings plus the default GitHub project option |
 | `login_status` | read | Whether the CLI's ChatGPT login is there |
-| `start_session` | write | One repository, in a saved environment; `connectors` only `false` |
+| `start_session` | write | One repository, saved environment or default Cloud project; `connectors` only `false` |
 | `send_message` | write | Only once the previous turn is confirmed complete |
 | `interrupt_session` | write | Always `acknowledged: false`: Codex Cloud cannot cancel |
 | `login_start` | write | Starts `codex login` and answers its address |
@@ -59,9 +59,8 @@ environments to repositories and branches.
 - CLI commands are constructed as argument arrays, not shell interpolation:
   codex exec --cloud --env SAVED_ENV --json - ; and
   codex exec resume --cloud --json THREAD_UUID - .
-- Prompt goes to stdin. Every start requires an exact saved environment
-  mapping (including requested repo and branch); do not infer another repo
-  from local cwd, or assume branch selection can be changed through the CLI.
+- Omit branch to let Codex provision a GitHub repository in the default Cloud environment; explicit branches still require an exact saved environment
+  mapping (including requested repo and branch). The default path uses only a temporary empty Git directory with a credential-free origin; no local source clone. The remote service chooses the repository default branch. For an explicit branch without a saved mapping, the public GitHub HEAD must match exactly (credential-free HTTPS, strict timeout, no redirects); private/unknown/nondefault still refuse. Public default selection is not branch-pinned, so verify remote checkout before broader automatic use. The MCP path requires the shared protocol release that preserves omitted branches.
 - The child process gets an allowlisted environment and an explicit
   CODEX_HOME. API keys, access/workload tokens and unrelated connector
   credentials are not forwarded. A separate codex login status must

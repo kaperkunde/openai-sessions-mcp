@@ -54,7 +54,7 @@ test("/mcp needs the bearer and serves only what Codex has, reads apart from wri
   ]);
   assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","usage.plan","signin"]);
   const usage=await m.ok("plan_usage");assert.equal(usage.five_hour.used_percent,12);assert.equal(usage.weekly[0].key,"seven_day");assert.equal(usage.extra_usage.enabled,false);
-  assert.deepEqual((await m.ok("list_environments")).environments,[{id:"saved_test",name:"owner/repo@main",kind:"codex_cloud"}]);
+  assert.deepEqual((await m.ok("list_environments")).environments,[{id:"saved_test",name:"owner/repo@main",kind:"codex_cloud"},{id:"codex_default",name:"Default Cloud project (repository default branch)",kind:"codex_cloud"}]);
  }finally{await m.close();}
 });
 
@@ -74,8 +74,21 @@ test("a start takes what Kaido sends; it, a follow-up and the views share the st
   assert.deepEqual([session.native_id,session.environment_kind,session.usage],[thread,"codex_cloud",null]);
   for(const asked of [{connectors:true},{extra_repos:["owner/other"]}])
    assert.equal((await m.call("start_session",{repo:"owner/repo",task:"x",...asked})).isError,true);
-  assert.equal(m.code(await m.call("start_session",{repo:"owner/unlisted",task:"x"})),"refused");
+  assert.equal(m.code(await m.call("start_session",{repo:"owner/unlisted",branch:"feature",task:"x"})),"refused");
   assert.equal(cli.calls.length,2);
+ }finally{await m.close();}
+});
+
+test("shared MCP preserves omitted branch and starts default project without saved mapping",async()=>{
+ const cli=new Fake(),m=await connected(cli);
+ try{
+  const args={repo:"owner/unlisted",task:"read only"};
+  const started=await m.ok("start_session",args);
+  assert.equal(started.environment_id,"codex_default");
+  assert.equal(cli.calls[0].projectRepo,"owner/unlisted");
+  assert.equal(cli.calls[0].environmentId,undefined);
+  assert.equal(m.code(await m.call("start_session",{...args,branch:"main"})),"refused");
+  assert.equal(cli.calls.length,1);
  }finally{await m.close();}
 });
 

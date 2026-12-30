@@ -2,7 +2,7 @@ import {test} from "vitest";
 import {planFixture} from "./usage-fixture.mjs";
 import assert from "node:assert/strict";
 import {Provider,Store,URI} from "../src/provider.mjs";
-import {CloudCli,CliFailure,cloudCommand,isolatedEnv,cloudFailureCategory} from "../src/cli.mjs";
+import {CloudCli,CliFailure,cloudCommand,isolatedEnv,cloudFailureCategory,publicDefaultBranch,parsePublicDefaultHead} from "../src/cli.mjs";
 import {createServer} from "../src/server.mjs";
 const thread="11111111-2222-4333-8444-555555555555";
 const environments=[{id:"saved_test",repo:"owner/repo",branch:"main"}];
@@ -63,6 +63,38 @@ test("common alias maps to exact account-qualified saved Cloud ID",async()=>{
  await p.rpc("SendMessage",message("m2","continue",{contextId:a.contextId}));
  assert.equal(cli.calls[1].threadId,thread);
  assert.throws(()=>new Provider({cli,environments:[{...environments[0],nativeId:"account~--bad"}]}));
+});
+test("default project is automatic only for omitted branch; explicit branches require saved mapping",async()=>{
+ const cli=new Fake(),p=new Provider({cli,environments});
+ const env=p.env({repo:"owner/other"});assert.equal(env.id,"codex_default");
+ assert.equal(env.branch,undefined);assert.equal(p.env({repo:"owner/repo"}).id,"saved_test");
+ for(const branch of ["main","feature"])assert.throws(()=>p.env({repo:"owner/other",branch}),/exact repository/);
+ assert.throws(()=>p.env({repo:"owner/other",environmentId:"unknown"}));
+ const a=(await p.rpc("SendMessage",message("default","task",{metadata:{[URI]:{repo:"owner/other"}}}))).task;
+ assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(cli.calls[0].projectRepo,"owner/other");assert.equal(cli.calls[0].environmentId,undefined);
+ assert.deepEqual(cloudCommand({projectRepo:"owner/other"}),["exec","--cloud","--skip-git-repo-check","--json","-"]);
+ assert.throws(()=>cloudCommand({projectRepo:"owner/../bad"}));
+});
+
+test("public explicit default is checked exactly, rejected on mismatch or unverified",async()=>{
+ const cli=new Fake(),p=new Provider({cli,environments});
+ const checked=[];cli.publicDefaultBranch=async repo=>{checked.push(repo);return repo.toLowerCase()==="badpirate/badcam"?"master":null;};
+ assert.equal((await p.resolveEnv({repo:"owner/repo",branch:"main"})).id,"saved_test");assert.equal(checked.length,0);
+ const accepted=await p.resolveEnv({repo:"BadPirate/badcam",branch:"master"});
+ assert.equal(accepted.projectDefaultVerified,true);assert.equal(accepted.branch,"master");
+ for(const request of [{repo:"BadPirate/badcam",branch:"main"},{repo:"BadPirate/badcam",branch:"Master"},{repo:"owner/private",branch:"master"},{repo:"BadPirate/badcam",branch:"feature"},{repo:"BadPirate/badcam",branch:"master",environmentId:"unknown"}])await assert.rejects(p.resolveEnv(request),/exact repository/);
+ const task=(await p.rpc("SendMessage",message("verified-public","task",{metadata:{[URI]:{repo:"badpirate/BADCAM",branch:"master"}}}))).task;
+ assert.equal(task.status.state,"TASK_STATE_COMPLETED");assert.equal(cli.calls[0].projectRepo,"badpirate/BADCAM");assert.equal(cli.calls[0].environmentId,undefined);assert.match(task.metadata[URI].start.note,/not branch-pinned/);
+});
+test("public forge probe uses only exact canonical HTTPS, no credentials or git redirects",async()=>{
+ const value="ref: refs/heads/master\tHEAD\n"+"a".repeat(40)+"\tHEAD\n";
+ assert.equal(parsePublicDefaultHead(value),"master");
+ for(const bad of ["ref: refs/heads/main\tOTHER\n",value+"unexpected", "ref: refs/heads/../bad\tHEAD\n"+"a".repeat(40)+"\tHEAD\n"])assert.equal(parsePublicDefaultHead(bad),null);
+ let ran=0;
+ const run=(cmd,args,opts,done)=>{ran++;assert.equal(cmd,"git");assert.equal(args.at(-2),"https://github.com/badpirate/badcam");assert.equal(args.at(-1),"HEAD");assert.ok(args.includes("http.followRedirects=false"));assert.equal(opts.env.GIT_TERMINAL_PROMPT,"0");assert.equal(opts.env.GIT_CONFIG_GLOBAL,"/dev/null");assert.equal(opts.env.GITHUB_TOKEN,undefined);assert.equal(opts.env.GIT_ASKPASS,"/bin/false");assert.equal(opts.timeout,10000);assert.equal(opts.maxBuffer,16384);done(null,value);};
+ assert.equal(await publicDefaultBranch("BadPirate/BADCAM",{PATH:"/usr/bin",GITHUB_TOKEN:"fixture"},run),"master");
+ assert.equal(await publicDefaultBranch("owner/../../bad",{},run),null);assert.equal(ran,1);
+ assert.equal(await publicDefaultBranch("owner/private",{},(_c,_a,_o,done)=>done(Error("private"))),null);
 });
 test("missing repo asks then uses exact allowlisted environment; unsupported fields refused",async()=>{
  const cli=new Fake(),p=new Provider({cli,environments});
@@ -133,6 +165,7 @@ test("process-level fake executable verifies JSONL, stdin, native handoff and un
    assert.doesNotMatch(error.message,/synthetic-secret-marker/);
    return true;
   });
+  await cli.run({projectRepo:"owner/other",prompt:"check-default-project"},()=>{});
   const c=(await p.rpc("SendMessage",start("native-fixture","native"))).task;assert.equal(c.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(c.metadata[URI].start.nativeId,thread);
   const d=(await p.rpc("SendMessage",start("uncertain-fixture","uncertain"))).task;assert.equal(d.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(d.metadata[URI].start.nativeId,thread);
   const e=(await p.rpc("SendMessage",start("bad-fixture","bad"))).task;assert.equal(e.status.state,"TASK_STATE_INPUT_REQUIRED");

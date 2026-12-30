@@ -30,8 +30,10 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
  const backend={
   provider:{kind:"codex_cloud",name:"Codex cloud",version:VERSION},
   limits:{extra_repos:0},
+  // Shared protocol >= next release must preserve branch omission.
+  providerDefaultBranch:true,
   notes:{
-   start_session:"Codex runs only in the saved environments the operator listed, each bound to one repository and branch (list_environments).",
+   start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. Explicit branch may use the default project only when public GitHub HEAD verifies it immediately before launch; this is not a native pinned branch. No local repository is cloned.",
    send_message:"Codex cloud takes a message only once the previous turn is confirmed complete.",
    interrupt_session:"Codex cloud cannot cancel a turn: it answers acknowledged: false and the turn goes on; stop it in Codex cloud.",
   },
@@ -58,7 +60,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   async interrupt(id){return provider.interrupt(provider.session(id));},
   async start(spec){
    const [{repo,branch}]=spec.repos;
-   const env=provider.env({repo,branch,environmentId:spec.environmentId});
+   const env=await provider.resolveEnv({repo,branch,environmentId:spec.environmentId});
    await signedIn();
    const s=provider.create(env,spec.title),t=provider.newTask(s,spec.task,randomUUID());
    let note;
@@ -68,7 +70,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
     if(t.wait==="auth"||t.status.state===S.FAILED)throw e;
     throw markStarted(e,s.id);
    }
-   return {sessionId:s.id,url:CODEX_URL,title:s.title,environmentId:env.id,launchId:null,repos:[env.repo],connectors:[],listed:true,note};
+   return {sessionId:s.id,url:CODEX_URL,title:s.title,environmentId:env.id,launchId:null,repos:[env.repo],connectors:[],listed:true,note:[note,env.projectDefaultVerified?"Public default branch matched before launch; native checkout is not branch-pinned. Verify it in Codex Cloud.":null].filter(Boolean).join(" ")||null};
   },
   environments:{async list(limit){return provider.environmentList(limit);}},
   usage:{async plan(){try{return await provider.cli.planUsage();}catch{throw new BackendFailure("Cannot verify included ChatGPT plan usage; no usable allowance is reported.");}}},
