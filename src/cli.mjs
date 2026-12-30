@@ -1,5 +1,5 @@
 // Official managed Codex Cloud CLI (0.180.0). Never invoke local exec or a paid API key.
-import {spawn,execFileSync} from "node:child_process";
+import {spawn,execFileSync,execFile} from "node:child_process";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -31,6 +31,27 @@ export function nativeNeed(stderr) {
   return /approval|permission/i.test(line) ? "permission" : "question";
 }
 export const PROJECT_REPO = /^(?!.*\.git$)[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/i;
+// Only GitHub's public HEAD can be verified without a new credential. This is
+// the default at preflight, not a native pinned branch or a private repo probe.
+export function parsePublicDefaultHead(output){
+ const lines=String(output).trim().split(/\r?\n/);
+ if(lines.length!==2)return null;
+ const match=/^ref: refs\/heads\/([A-Za-z0-9][A-Za-z0-9._/-]{0,199})\tHEAD$/.exec(lines[0]);
+ if(!match||match[1].includes("..")||! /^(?:[0-9a-f]{40}|[0-9a-f]{64})\tHEAD$/.test(lines[1]))return null;
+ return match[1];
+}
+export async function publicDefaultBranch(repo,source,run=execFile){
+ if(typeof repo!=="string"||!PROJECT_REPO.test(repo))return null;
+ let dir;
+ try{
+  dir=mkdtempSync(join(tmpdir(),"codex-public-head-"));
+  const env={PATH:source.PATH??"/usr/bin:/bin",HOME:dir,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_COUNT:"0",GIT_TERMINAL_PROMPT:"0",GIT_ASKPASS:"/bin/false",SSH_ASKPASS:"/bin/false"};
+  for(const key of ["SSL_CERT_FILE","SSL_CERT_DIR"])if(typeof source[key]==="string")env[key]=source[key];
+  const args=["-c","credential.helper=","-c","http.followRedirects=false","-c","protocol.allow=never","-c","protocol.https.allow=always","ls-remote","--symref","--","https://github.com/"+repo.toLowerCase(),"HEAD"];
+  const out=await new Promise(resolve=>run("git",args,{cwd:dir,env,timeout:10000,maxBuffer:16384,encoding:"utf8"},(error,stdout)=>resolve(error?null:stdout)));
+  return out===null?null:parsePublicDefaultHead(out);
+ }catch{return null;}finally{if(dir)rmSync(dir,{recursive:true,force:true});}
+}
 export function cloudCommand({environmentId, threadId, projectRepo}) {
   // The controller runs from private state, not the remote repository checkout.
   // The saved Cloud environment and native thread still select the remote target.
@@ -59,6 +80,7 @@ export class CloudCli {
   constructor({binary="codex",codexHome,cwd,timeoutMs=3600000,env=process.env}) {
     this.binary=binary; this.env=isolatedEnv(env,codexHome); this.cwd=cwd; this.timeoutMs=timeoutMs;
   }
+  async publicDefaultBranch(repo){return publicDefaultBranch(repo,this.env);}
   async auth() {
     return await new Promise((resolve,reject)=>{
       const p=spawn(this.binary,["login","status"],{env:this.env,cwd:this.cwd,stdio:["ignore","pipe","pipe"]});

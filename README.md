@@ -59,7 +59,7 @@ environments to repositories and branches.
   codex exec --cloud --env SAVED_ENV --json - ; and
   codex exec resume --cloud --json THREAD_UUID - .
 - Omit branch to let Codex provision a GitHub repository in the default Cloud environment; explicit branches still require an exact saved environment
-  mapping (including requested repo and branch). The default path uses only a temporary empty Git directory with a credential-free origin; no local source clone. The remote service chooses the repository default branch. The MCP path requires the shared protocol release that preserves omitted branches.
+  mapping (including requested repo and branch). The default path uses only a temporary empty Git directory with a credential-free origin; no local source clone. The remote service chooses the repository default branch. For an explicit branch without a saved mapping, the public GitHub HEAD must match exactly (credential-free HTTPS, strict timeout, no redirects); private/unknown/nondefault still refuse. Public default selection is not branch-pinned, so verify remote checkout before broader automatic use. The MCP path requires the shared protocol release that preserves omitted branches.
 - The child process gets an allowlisted environment and an explicit
   CODEX_HOME. API keys, access/workload tokens and unrelated connector
   credentials are not forwarded. A separate codex login status must

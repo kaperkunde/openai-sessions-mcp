@@ -115,8 +115,19 @@ export class Provider{
    if(!PROJECT_REPO.test(meta.repo))throw new Refusal("Default Cloud project requires a valid GitHub owner/name.");
    return {id:DEFAULT_ID,repo:meta.repo,project:true};
  }
+ // An explicit branch may use the native default project only if the
+ // public forge resolves its current HEAD to exactly that branch. No private
+ // credentials, nondefault substitution or branch pin claim.
+ async resolveEnv(meta){
+   if(!meta.repo||meta.branch===undefined||meta.environmentId&&meta.environmentId!==DEFAULT_ID)return this.env(meta);
+   const matches=this.environments.filter(e=>e.repo.toLowerCase()===meta.repo.toLowerCase()&&e.branch===meta.branch&&(!meta.environmentId||e.id===meta.environmentId));
+   if(matches.length||!PROJECT_REPO.test(meta.repo))return this.env(meta);
+   const verified=await this.cli.publicDefaultBranch?.(meta.repo);
+   if(verified!==meta.branch)throw new Refusal("Choose a saved Cloud environment configured for this exact repository and branch (list_environments); public default branch could not be verified or differs from the requested branch.");
+   return {id:DEFAULT_ID,repo:meta.repo,branch:verified,project:true,projectDefaultVerified:true};
+ }
  create(env,title){
-  const s={id:randomUUID(),seq:0,lastEnd:0,createdAt:now(),title,updatedAt:now(),...(env?{repo:env.repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env),projectRepo:env.project?env.repo:undefined}:{})};this.d.sessions[s.id]=s;return s;
+  const s={id:randomUUID(),seq:0,lastEnd:0,createdAt:now(),title,updatedAt:now(),...(env?{repo:env.repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env),projectRepo:env.project?env.repo:undefined,projectDefaultVerified:env.projectDefaultVerified===true}:{})};this.d.sessions[s.id]=s;return s;
  }
  /** Why a new turn cannot go in now, or null. */
  blocked(s){
@@ -126,7 +137,7 @@ export class Provider{
   return null;
  }
  event(s,t,kind,text,outcome){const event={seq:++s.seq,at:now(),kind,...(text!==undefined?{text}:{}),...(outcome!==undefined?{outcome}:{})};t.events.push(event);return event;}
- noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:CODEX_URL,title:s.title,environmentId:s.environmentId,launchId:null,repos:[s.repo],branch:s.branch,connectors:[],listed:true,note:"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
+ noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:CODEX_URL,title:s.title,environmentId:s.environmentId,launchId:null,repos:[s.repo],branch:s.branch,connectors:[],listed:true,note:s.projectDefaultVerified?"Public default branch matched before launch; native checkout is not branch-pinned. Verify the checkout in Codex Cloud.":"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
  newTask(s,text,messageId){
   const id=s.id+":"+(s.lastEnd??0);const t={id,contextId:s.id,status:{state:S.SUBMITTED,timestamp:now()},history:[{messageId,role:"ROLE_USER",contextId:s.id,taskId:id,parts:[{text}]}],artifacts:[],metadata:{},request:{text},events:[]};
   this.event(s,t,"user",text);this.d.tasks[id]=t;s.lastTask=id;s.updatedAt=now();delete s.interruptAsked;return t;
@@ -182,7 +193,7 @@ export class Provider{
    if(this.locks.has(s.id))throw bad("Session is already working");
    if(t.wait==="repo"){
     let repo=meta.repo,branch=meta.branch;if(!repo){const match=/^([\w.-]+\/[\w.-]+)(?:@(.+))?$/.exec(text.trim());if(!match)throw bad("Reply with owner/name or owner/name@branch");repo=match[1];branch=match[2];}
-    const selected={...t.request.meta,...meta,repo,...(branch?{branch}:{})};const env=this.env(selected);Object.assign(s,{repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env),projectRepo:env.project?env.repo:undefined});t.wait=undefined;
+    const selected={...t.request.meta,...meta,repo,...(branch?{branch}:{})};const env=await this.resolveEnv(selected);Object.assign(s,{repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env),projectRepo:env.project?env.repo:undefined,projectDefaultVerified:env.projectDefaultVerified===true});t.wait=undefined;
    } else if(t.wait==="auth") {
     if(Object.keys(meta).length)throw bad("Retry the held request without changing its environment");
     t.request.text=text;this.event(s,t,"user",text);t.history.push({messageId:m.messageId,role:"ROLE_USER",contextId:s.id,taskId:t.id,parts:[{text}]});
@@ -192,7 +203,7 @@ export class Provider{
     if(Object.keys(meta).length)throw bad("Cloud resume cannot change environment or model; use only contextId and text");
     t=this.newTask(s,text,m.messageId);
   }else{
-    const env=this.env(meta);
+    const env=await this.resolveEnv(meta);
     s=this.create(env,meta.title??text.slice(0,100));t=this.newTask(s,text,m.messageId);
     if(!env){t.wait="repo";t.request.meta=meta;status(t,S.INPUT_REQUIRED,"Which GitHub repository should this work in? Reply with owner/name or owner/name@branch.");}
   }
