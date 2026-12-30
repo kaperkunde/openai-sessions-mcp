@@ -152,7 +152,7 @@ test("signed out refuses before anything is recorded; an ambiguous start names i
 });
 
 test("a slow submission answers with a note instead of blocking",async()=>{
- const cli={async auth(){},run:()=>new Promise(()=>{})};
+ const cli={async auth(){},async planUsage(){return planFixture();},run:()=>new Promise(()=>{})};
  const backend=codexBackend(new Provider({cli,environments}),{startWaitMs:10});
  const started=await backend.start({repos:[{repo:"owner/repo",branch:"main"}],task:"t",title:"t"});
  assert.match(started.note,/do not send it again/);
