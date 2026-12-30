@@ -5,6 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Client,StreamableHTTPClientTransport} from "@modelcontextprotocol/client";
 import {test} from "vitest";
+import {planFixture} from "./usage-fixture.mjs";
 import {codexBackend} from "../src/backend.mjs";
 import {CliFailure,CloudCli,nativeNeed} from "../src/cli.mjs";
 import {Provider} from "../src/provider.mjs";
@@ -16,6 +17,7 @@ const thread="11111111-2222-4333-8444-555555555555";
 /** A Cloud turn that ends as `next` says: a reply, a failure, or nothing yet. */
 class Fake{
  signedIn=true;next="reply";calls=[];
+ async planUsage(){return planFixture();}
  async auth(){if(!this.signedIn)throw new CliFailure("auth","signed out");}
  async run(spec,emit){
   this.calls.push(spec);
@@ -48,9 +50,10 @@ test("/mcp needs the bearer and serves only what Codex has, reads apart from wri
   assert.deepEqual(tools.map(t=>[t.name,t.annotations.readOnlyHint]),[
    ["provider_info",true],["list_sessions",true],["get_session",true],["session_status",true],
    ["start_session",false],["send_message",false],["interrupt_session",false],
-   ["list_environments",true],["login_status",true],["login_start",false],["login_finish",false],
+   ["list_environments",true],["plan_usage",true],["login_status",true],["login_start",false],["login_finish",false],
   ]);
-  assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","signin"]);
+  assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","usage.plan","signin"]);
+  const usage=await m.ok("plan_usage");assert.equal(usage.five_hour.used_percent,12);assert.equal(usage.weekly[0].key,"seven_day");assert.equal(usage.extra_usage.enabled,false);
   assert.deepEqual((await m.ok("list_environments")).environments,[{id:"saved_test",name:"owner/repo@main",kind:"codex_cloud"}]);
  }finally{await m.close();}
 });
