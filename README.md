@@ -16,10 +16,11 @@ Both are behind the same bearer token and share one session store.
 
 | Tool | Tier | What Codex does |
 | --- | --- | --- |
-| `provider_info` | read | `codex_cloud`; capabilities `environments`, `signin`; `extra_repos` limit 0 |
+| `provider_info` | read | `codex_cloud`; capabilities `environments`, `usage.plan`, `signin`; `extra_repos` limit 0 |
 | `list_sessions` | read | Only sessions started through this service |
 | `get_session` | read | Last observed, not a live Cloud poll |
 | `session_status` | read | State, events and replies of those sessions |
+| `plan_usage` | read | Included ChatGPT quota windows (5-hour and weekly), when verified from official account rate-limit RPC; no paid credit fallback |
 | `list_environments` | read | Saved environment bindings plus the default GitHub project option |
 | `login_status` | read | Whether the CLI's ChatGPT login is there |
 | `start_session` | write | One repository, saved environment or default Cloud project; `connectors` only `false` |

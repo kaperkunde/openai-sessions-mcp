@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createInterface} from "node:readline";
+import {readPlanUsage} from "./usage.mjs";
 // Native Cloud configuration IDs may be account-qualified (owner~asenvcfg_...).
 export const CLOUD_ENV_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*(?:~[A-Za-z0-9][A-Za-z0-9_-]*)?$/;
 export const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -81,6 +82,7 @@ export class CloudCli {
     this.binary=binary; this.env=isolatedEnv(env,codexHome); this.cwd=cwd; this.timeoutMs=timeoutMs;
   }
   async publicDefaultBranch(repo){return publicDefaultBranch(repo,this.env);}
+  async planUsage(){return readPlanUsage(this);}
   async auth() {
     return await new Promise((resolve,reject)=>{
       const p=spawn(this.binary,["login","status"],{env:this.env,cwd:this.cwd,stdio:["ignore","pipe","pipe"]});
