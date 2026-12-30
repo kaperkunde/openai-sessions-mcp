@@ -14,6 +14,7 @@ export class CliFailure extends Error {
 export function cloudFailureCategory(stderr){
  if(stderr.includes("Not inside a trusted directory and --skip-git-repo-check was not specified."))return "Local Git-directory preflight failed";
  if(/unrecognized subcommand|unexpected argument|invalid value.*--env|Usage: codex/i.test(stderr))return "CLI arguments rejected";
+ if(/(?:github|repository).*(?:not found|not authorized|access denied|permission denied|not connected)/i.test(stderr))return "GitHub repository access rejected or unavailable";
  if(/(?:environment|configuration).*(?:not found|not available|invalid|unpublished|does not exist)|(?:invalid|unknown) (?:saved )?environment/i.test(stderr))return "Saved environment rejected or unavailable";
  if(/rate limit|quota|ordinary usage|spend control|credits|HTTP (?:429|402)|status (?:429|402)/i.test(stderr))return "Cloud quota or spend restriction";
  if(/HTTP (?:401|403)|status (?:401|403)|unauthorized|forbidden|not authenticated|sign in|not signed in/i.test(stderr))return "Cloud authentication or access rejected";
@@ -87,7 +88,8 @@ export class CloudCli {
         }catch{throw new CliFailure("invalid","Could not prepare credential-free local project metadata. Nothing was submitted.");}
       }
     return await new Promise((resolve,reject)=>{
-      const p=spawn(this.binary,args,{env:this.env,cwd:projectDir??this.cwd,stdio:["pipe","pipe","pipe"]});
+      const childEnv=projectDir?{...this.env,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_COUNT:"0"}:this.env;
+      const p=spawn(this.binary,args,{env:childEnv,cwd:projectDir??this.cwd,stdio:["pipe","pipe","pipe"]});
       let done=false,stderr="",malformed=false,callbackFailed=false;
       p.stderr.on("data",b=>{stderr=(stderr+b.toString()).slice(-8192);});
       const lines=createInterface({input:p.stdout,crlfDelay:Infinity});
