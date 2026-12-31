@@ -78,10 +78,28 @@ export function isolatedEnv(source, codexHome) {
   return env;
 }
 export class CloudCli {
+  #metadataToken;
+  #metadataRepos;
   constructor({binary="codex",codexHome,cwd,timeoutMs=3600000,env=process.env}) {
+    this.#metadataToken=env.SESSIONS_GITHUB_METADATA_TOKEN;
+    this.#metadataRepos=new Set((env.SESSIONS_GITHUB_METADATA_REPOS??"").split(",").map(r=>r.trim().toLowerCase()));
     this.binary=binary; this.env=isolatedEnv(env,codexHome); this.cwd=cwd; this.timeoutMs=timeoutMs;
   }
   async publicDefaultBranch(repo){return publicDefaultBranch(repo,this.env);}
+  async metadataDefaultBranch(repo,request=fetch){
+    if(!this.#metadataToken||!PROJECT_REPO.test(repo)||!this.#metadataRepos.has(repo.toLowerCase()))return {};
+    try{
+      const response=await request("https://api.github.com/repos/"+repo.toLowerCase(),{
+        headers:{Authorization:"Bearer "+this.#metadataToken,Accept:"application/vnd.github+json"},
+        redirect:"error",signal:AbortSignal.timeout(10000)
+      });
+      if(!response.ok)return {unavailable:[401,403,404].includes(response.status)};
+      const data=await response.json();
+      if(data.full_name.toLowerCase()===repo.toLowerCase()&&typeof data.default_branch==="string")
+        return {branch:data.default_branch};
+    }catch{/* Never surface transport details or response bodies. */}
+    return {};
+  }
   async planUsage(){return readPlanUsage(this);}
   async auth() {
     return await new Promise((resolve,reject)=>{

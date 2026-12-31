@@ -111,19 +111,22 @@ export class Provider{
    const matches=this.environments.filter(e=>e.repo.toLowerCase()===meta.repo.toLowerCase()&&(meta.branch===undefined||e.branch===meta.branch)&&(!meta.environmentId||e.id===meta.environmentId));
    if(matches.length===1)return matches[0];
    if(matches.length>1)throw new Refusal("Multiple saved Cloud environments match; choose an environment id.");
-   if(meta.branch!==undefined||meta.environmentId&&meta.environmentId!==DEFAULT_ID)throw new Refusal("Choose a saved Cloud environment configured for this exact repository and branch (list_environments); automatic projects cannot select an explicit branch.");
+   if(meta.branch!==undefined||meta.environmentId&&meta.environmentId!==DEFAULT_ID)throw new Refusal("No saved Cloud environment matches this exact repository, branch and environment selection (list_environments).");
    if(!PROJECT_REPO.test(meta.repo))throw new Refusal("Default Cloud project requires a valid GitHub owner/name.");
    return {id:DEFAULT_ID,repo:meta.repo,project:true};
  }
- // An explicit branch may use the native default project only if the
- // public forge resolves its current HEAD to exactly that branch. No private
- // credentials, nondefault substitution or branch pin claim.
  async resolveEnv(meta){
    if(!meta.repo||meta.branch===undefined||meta.environmentId&&meta.environmentId!==DEFAULT_ID)return this.env(meta);
    const matches=this.environments.filter(e=>e.repo.toLowerCase()===meta.repo.toLowerCase()&&e.branch===meta.branch&&(!meta.environmentId||e.id===meta.environmentId));
    if(matches.length||!PROJECT_REPO.test(meta.repo))return this.env(meta);
-   const verified=await this.cli.publicDefaultBranch?.(meta.repo);
-   if(verified!==meta.branch)throw new Refusal("Choose a saved Cloud environment configured for this exact repository and branch (list_environments); public default branch could not be verified or differs from the requested branch.");
+   const head=await this.cli.publicDefaultBranch?.(meta.repo);
+   const metadata=head?null:await this.cli.metadataDefaultBranch?.(meta.repo);
+   const verified=head??metadata?.branch;
+   if(!verified){
+     const reason=metadata?.unavailable?"GitHub metadata access denied or repository unavailable. ":"";
+     throw new Refusal(reason+"Could not verify the default branch. Omit the branch to request the repository default, or select a saved environment for this exact repository and branch.");
+   }
+   if(verified!==meta.branch)throw new Refusal("Requested branch is not the repository default. Select a saved Cloud environment for this exact repository and branch (list_environments).");
    return {id:DEFAULT_ID,repo:meta.repo,branch:verified,project:true,projectDefaultVerified:true};
  }
  create(env,title){
@@ -137,7 +140,7 @@ export class Provider{
   return null;
  }
  event(s,t,kind,text,outcome){const event={seq:++s.seq,at:now(),kind,...(text!==undefined?{text}:{}),...(outcome!==undefined?{outcome}:{})};t.events.push(event);return event;}
- noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:CODEX_URL,title:s.title,environmentId:s.environmentId,launchId:null,repos:[s.repo],branch:s.branch,connectors:[],listed:true,note:s.projectDefaultVerified?"Public default branch matched before launch; native checkout is not branch-pinned. Verify the checkout in Codex Cloud.":"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
+ noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:CODEX_URL,title:s.title,environmentId:s.environmentId,launchId:null,repos:[s.repo],branch:s.branch,connectors:[],listed:true,note:s.projectDefaultVerified?"Repository default branch matched before launch; native checkout is not branch-pinned. Verify the checkout in Codex Cloud.":"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
  newTask(s,text,messageId){
   const id=s.id+":"+(s.lastEnd??0);const t={id,contextId:s.id,status:{state:S.SUBMITTED,timestamp:now()},history:[{messageId,role:"ROLE_USER",contextId:s.id,taskId:id,parts:[{text}]}],artifacts:[],metadata:{},request:{text},events:[]};
   this.event(s,t,"user",text);this.d.tasks[id]=t;s.lastTask=id;s.updatedAt=now();delete s.interruptAsked;return t;

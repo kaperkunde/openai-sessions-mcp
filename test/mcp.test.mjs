@@ -8,7 +8,7 @@ import {test} from "vitest";
 import {planFixture} from "./usage-fixture.mjs";
 import {codexBackend} from "../src/backend.mjs";
 import {CliFailure,CloudCli,nativeNeed} from "../src/cli.mjs";
-import {Provider} from "../src/provider.mjs";
+import {Provider,URI} from "../src/provider.mjs";
 import {createServer} from "../src/server.mjs";
 import {CodexSignIn} from "../src/signin.mjs";
 
@@ -29,8 +29,8 @@ class Fake{
   emit({type:"turn.completed"});
  }
 }
-async function connected(cli){
- const provider=new Provider({cli,environments});
+async function connected(cli,bindings=environments){
+ const provider=new Provider({cli,environments:bindings});
  const server=createServer({provider,token:"test-token",publicUrl:"http://example.test/a2a"});
  await new Promise(r=>server.listen(0,"127.0.0.1",r));
  const url=new URL("http://127.0.0.1:"+server.address().port+"/mcp");
@@ -39,7 +39,7 @@ async function connected(cli){
  const call=(name,args={})=>client.callTool({name,arguments:args});
  const ok=async(name,args)=>{const r=await call(name,args);assert.ok(!r.isError,r.content[0].text);return r.structuredContent;};
  const code=r=>r._meta?.["gg.pcp/error"]?.code;
- return {url,client,call,ok,code,async close(){await client.close();await new Promise(r=>{server.close(r);server.closeAllConnections();});}};
+ return {provider,url,client,call,ok,code,async close(){await client.close();await new Promise(r=>{server.close(r);server.closeAllConnections();});}};
 }
 
 test("/mcp needs the bearer and serves only what Codex has, reads apart from writes",async()=>{
@@ -169,4 +169,52 @@ test("the sign-in drives codex login, and takes only its own pasted address",asy
   assert.deepEqual(await signin.finish(` ${callback("good-code")} `),{signed_in:true,email:null,organization:null});
   assert.equal((await signin.status()).login_pending,false);
  }finally{signin.close();await rm(home,{recursive:true,force:true});}
+});
+
+test("MCP and A2A require an exact verified default without a saved binding",async()=>{
+ const cli=new Fake(),probe=new CloudCli({codexHome:"/tmp",env:{
+  SESSIONS_GITHUB_METADATA_TOKEN:"fixture-only",SESSIONS_GITHUB_METADATA_REPOS:"Owner/Private"
+ }});
+ assert.doesNotMatch(JSON.stringify([probe,probe.env]),/fixture-only/);
+ let reply,requests=0;
+ cli.publicDefaultBranch=async()=>null;
+ cli.metadataDefaultBranch=repo=>probe.metadataDefaultBranch(repo,async(url,options)=>{
+  requests++;
+  assert.equal(url,"https://api.github.com/repos/owner/private");
+  assert.equal(options.redirect,"error");
+  assert.equal(options.headers.Authorization,"Bearer fixture-only");
+  if(!reply)throw Error("fixture-only");
+  return reply;
+ });
+ const m=await connected(cli,[...environments,{...environments[0],id:"second"}]);
+ let id=0;
+ try{
+  for(const door of ["mcp","a2a"]){
+   const start=async(branch,repo="owner/private")=>{
+    if(door==="mcp"){
+     const r=await m.call("start_session",{repo,branch,task:"test"});
+     if(r.isError)throw Error(r.content[0].text);
+     return r.structuredContent.note;
+    }
+    const {task}=await m.provider.rpc("SendMessage",{message:{messageId:String(++id),role:"ROLE_USER",parts:[{text:"test"}],metadata:{[URI]:{repo,branch}}},configuration:{returnImmediately:false}});
+    return task.metadata[URI].start.note;
+   };
+   const before=requests;
+   await assert.rejects(start("main","owner/repo"),/Multiple saved/);
+   await assert.rejects(start("main","owner/unlisted"),/Omit the branch/);
+   assert.equal(requests,before);
+   reply=Response.json({full_name:"owner/private",default_branch:"Main"});
+   await assert.rejects(start("main"),/not the repository default/);
+   reply=new Response(null,{status:404});
+   await assert.rejects(start("main"),/access denied or repository unavailable/);
+   reply=null;
+   await assert.rejects(start("main"),/Could not verify/);
+   reply=Response.json({full_name:"owner/other",default_branch:"main"});
+   await assert.rejects(start("main"),/Could not verify/);
+   reply=Response.json({full_name:"Owner/Private",default_branch:"main"});
+   assert.match(await start("main"),/not branch-pinned/);
+   assert.equal(cli.calls.at(-1).projectRepo,"owner/private");
+  }
+  assert.equal(cli.calls.length,2);
+ }finally{await m.close();}
 });
