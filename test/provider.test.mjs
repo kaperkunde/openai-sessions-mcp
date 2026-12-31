@@ -220,7 +220,7 @@ test("HTTP agent card, authenticated A2A RPC endpoints, honest capabilities",asy
  const server=createServer({provider:p,token:"test-token",publicUrl:"http://example.test/a2a"});
  await new Promise(r=>server.listen(0,"127.0.0.1",r));const url="http://127.0.0.1:"+server.address().port;
  try{
-  const c=await (await fetch(url+"/.well-known/agent-card.json")).json();assert.deepEqual(c.capabilities.extensions[0].params.methods,["sessions/list","sessions/get","sessions/status","sessions/interrupt","environments/list","usage/plan"]);assert.equal(c.capabilities.streaming,true);
+  const c=await (await fetch(url+"/.well-known/agent-card.json")).json();assert.deepEqual(c.capabilities.extensions[0].params.methods,["sessions/list","sessions/get","sessions/status","sessions/interrupt","sessions/rename","environments/list","usage/plan"]);assert.equal(c.capabilities.streaming,true);
   const body=JSON.stringify({jsonrpc:"2.0",id:1,method:"SendMessage",params:start()});
   assert.equal((await fetch(url+"/a2a",{method:"POST",body})).status,401);
   const response=await (await fetch(url+"/a2a",{method:"POST",headers:{authorization:"Bearer test-token","a2a-version":"1.0"},body})).json();

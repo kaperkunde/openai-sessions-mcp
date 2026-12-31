@@ -4,7 +4,7 @@
 import {randomUUID,createHash} from "node:crypto";
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from "node:fs";
 import {dirname} from "node:path";
-import {clean,MAX_ITEM_CHARS,MAX_MESSAGE_CHARS,Refusal,NotFound} from "@kaperkunde/agent-sessions";
+import {clean,isTitle,MAX_ITEM_CHARS,MAX_MESSAGE_CHARS,Refusal,NotFound} from "@kaperkunde/agent-sessions";
 import pkg from "../package.json" with {type:"json"};
 import {CliFailure,THREAD_ID,CLOUD_ENV_ID,PROJECT_REPO} from "./cli.mjs";
 import {requireIncludedUsage,UsageUnavailable} from "./usage.mjs";
@@ -84,7 +84,7 @@ export class Provider{
   for(const t of Object.values(this.d.tasks))if(running.has(t.status.state)){status(t,S.INPUT_REQUIRED,"Provider restarted while Cloud work may have been submitted. Inspect the native Cloud thread; no retry will be attempted.");t.wait="uncertain";}
   this.store.save();
  }
- card(url,bearer=true){return {name:this.name,description:"Plan-backed managed Codex Cloud; provider-tracked sessions only",version:VERSION,supportedInterfaces:[{url,protocolBinding:"JSONRPC",protocolVersion:"1.0"}],capabilities:{streaming:true,pushNotifications:false,extendedAgentCard:false,extensions:[{uri:URI,description:"Coding sessions (saved environments or default GitHub project; no native approval answering)",required:false,params:{methods:["sessions/list","sessions/get","sessions/status","sessions/interrupt","environments/list","usage/plan"],capabilities:["environments","usage.plan","signin"]}}]},...(bearer?{securitySchemes:{bearer:{httpAuthSecurityScheme:{scheme:"Bearer"}}},securityRequirements:[{schemes:{bearer:{list:[]}}}]}:{}),defaultInputModes:["text/plain"],defaultOutputModes:["text/plain"],skills:[{id:"coding-session",name:"Coding session",description:"Start and resume an authorized managed Codex Cloud session",tags:["coding","github","codex-cloud"]}]};}
+ card(url,bearer=true){return {name:this.name,description:"Plan-backed managed Codex Cloud; provider-tracked sessions only",version:VERSION,supportedInterfaces:[{url,protocolBinding:"JSONRPC",protocolVersion:"1.0"}],capabilities:{streaming:true,pushNotifications:false,extendedAgentCard:false,extensions:[{uri:URI,description:"Coding sessions (saved environments or default GitHub project; no native approval answering)",required:false,params:{methods:["sessions/list","sessions/get","sessions/status","sessions/interrupt","sessions/rename","environments/list","usage/plan"],capabilities:["environments","usage.plan","rename","signin"]}}]},...(bearer?{securitySchemes:{bearer:{httpAuthSecurityScheme:{scheme:"Bearer"}}},securityRequirements:[{schemes:{bearer:{list:[]}}}]}:{}),defaultInputModes:["text/plain"],defaultOutputModes:["text/plain"],skills:[{id:"coding-session",name:"Coding session",description:"Start and resume an authorized managed Codex Cloud session",tags:["coding","github","codex-cloud"]}]};}
 
  /* Sessions and their views, in the protocol's words (snake_case, null for unknown). */
  /** By its own id or the Cloud thread's. */
@@ -267,6 +267,11 @@ export class Provider{
     return {...camel({session:this.basics(s),state:this.state(s),recent:r.recent,next_cursor:r.nextCursor,messages:r.messages,messages_note:null,last_text_at:r.messages[0]?.at??null,last_event_at:r.lastEventAt,...pending(s)}),_meta:{[CODEX_META]:{freshness:"last_observed",taskState:t?.status.state??null,status:t?.status??null}}};
    }
    case "sessions/interrupt":return {sent:true,acknowledged:this.interrupt(this.session(p.sessionId))};
+   case "sessions/rename":{
+    const s=this.session(p.sessionId);
+    if(typeof p.title!=="string"||p.title.length>200||!isTitle(p.title))throw bad("title must be one line of 1-200 visible characters");
+    const title=p.title.trim();this.rename(s,title);return {title};
+   }
    case "environments/list":{const limit=positive(p.limit,50);return {environments:this.environmentList(limit),_meta:{[CODEX_META]:{bindings:this.environments.slice(0,limit).map(e=>({id:e.id,repo:e.repo,branch:e.branch}))}}};}
    case "environments/get":case "environments/create":case "environments/update":case "environments/requirements":throw no("Managed Cloud CLI does not expose a documented environment management operation; configure and verify the saved environment in native Codex Cloud");
    case "usage/get":case "usage/plan":{try{return camel(await this.cli.planUsage());}catch{throw new RpcError(-32000,"Cannot verify included ChatGPT plan usage; no usable allowance is reported.");}}
@@ -274,6 +279,8 @@ export class Provider{
    default:throw no("Method not supported");
   }
  }
+ /** The title kept here, as a start's is: the CLI cannot name a Cloud thread. */
+ rename(s,title){s.title=title;this.store.save();}
  /** The CLI cannot cancel a Cloud turn: never acknowledged; the session's note says so. */
  interrupt(s){if(this.locks.has(s.id)){s.interruptAsked=true;this.store.save();}return false;}
 }

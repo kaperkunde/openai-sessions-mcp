@@ -16,7 +16,7 @@ Both are behind the same bearer token and share one session store.
 
 | Tool | Tier | What Codex does |
 | --- | --- | --- |
-| `provider_info` | read | `codex_cloud`; capabilities `environments`, `usage.plan`, `signin`; `extra_repos` limit 0 |
+| `provider_info` | read | `codex_cloud`; capabilities `environments`, `usage.plan`, `rename`, `signin`; `extra_repos` limit 0 |
 | `list_sessions` | read | Only sessions started through this service |
 | `get_session` | read | Last observed, not a live Cloud poll; `branch` is the branch the session pushed, looked up on GitHub ([below](#the-branch-a-session-pushed)) |
 | `session_status` | read | State, events and replies of those sessions |
@@ -26,6 +26,7 @@ Both are behind the same bearer token and share one session store.
 | `start_session` | write | One repository, saved environment or default Cloud project; `connectors` only `false` |
 | `send_message` | write | Only once the previous turn is confirmed complete |
 | `interrupt_session` | write | Always `acknowledged: false`: Codex Cloud cannot cancel |
+| `rename_session` | write | The title this service keeps and lists; the thread's name in Codex Cloud stays |
 | `login_start` | write | Starts `codex login` and answers its address |
 | `login_finish` | write | Takes the address the browser ended on |
 
@@ -229,11 +230,15 @@ can refresh its own OAuth login. Never fall back to API key or local exec.
 
 ## Limitations
 
-No prompt answering, side questions, archive, rename, compact, commands,
-models or usage: Codex Cloud's CLI offers none of them, so the tools are not
+No prompt answering, side questions, archive, compact, commands,
+models or token usage: Codex Cloud's CLI offers none of them, so the tools are not
 served and the A2A methods answer method-not-found. Environments cannot be
 read or changed. Sessions and events are only what this service observed
 while the CLI was attached.
+
+A rename changes only the title kept here, the one `start_session` set. Codex
+Cloud itself can rename a thread, but in CLI 0.180.0 only the interactive UI
+sends that: `exec` has no option for it, and `app-server` refuses `--cloud`.
 
 ### Environment provisioning design
 

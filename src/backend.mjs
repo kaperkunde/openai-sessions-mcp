@@ -1,6 +1,7 @@
 // The Agent Sessions provider seam over the Codex Cloud provider: only what
 // Codex has. No prompts (the CLI cannot answer them), side questions, archive,
-// rename, models, token usage, priority, connectors or extra repositories.
+// models, token usage, priority, connectors or extra repositories. A rename sets
+// the title kept here: only Codex's interactive UI can rename the Cloud thread.
 import {randomUUID} from "node:crypto";
 import {BackendFailure,markStarted,Refusal,SignedOut} from "@kaperkunde/agent-sessions";
 import {CODEX_URL,DEFAULT_NOTE,LIST_NOTE,S,VERSION} from "./provider.mjs";
@@ -37,6 +38,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
    start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. A named branch may use the default project only when GitHub confirms, immediately before launch, that it is the repository's default (a private repository needs the service's own read-only GitHub token for that; otherwise leave the branch out to start on the default); this is not a native pinned branch. No local repository is cloned. Each session is told to push to a branch of its own; get_session gives it as branch once GitHub shows it, and null until then.",
    send_message:"Codex cloud takes a message only once the previous turn is confirmed complete.",
    interrupt_session:"Codex cloud cannot cancel a turn: it answers acknowledged: false and the turn goes on; stop it in Codex cloud.",
+   rename_session:"It is the title this service keeps, also while a turn runs: Codex cloud's CLI cannot rename a thread from here, so Codex cloud's own page keeps its name for it.",
   },
   sessionId(value){
    const v=String(value).trim();
@@ -73,6 +75,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
    }
    return {sessionId:s.id,url:CODEX_URL,title:s.title,environmentId:env.id,launchId:null,repos:[env.repo],connectors:[],listed:true,note:[note,env.projectDefaultVerified?DEFAULT_NOTE:null].filter(Boolean).join(" ")||null};
   },
+  titles:{async set(id,title){provider.rename(provider.session(id),title);}},
   environments:{async list(limit){return provider.environmentList(limit);}},
   usage:{async plan(){try{return await provider.cli.planUsage();}catch{throw new BackendFailure("Cannot verify included ChatGPT plan usage; no usable allowance is reported.");}}},
  };
