@@ -3,7 +3,7 @@
 // rename, models, token usage, priority, connectors or extra repositories.
 import {randomUUID} from "node:crypto";
 import {BackendFailure,markStarted,Refusal,SignedOut} from "@kaperkunde/agent-sessions";
-import {CODEX_URL,LIST_NOTE,S,VERSION} from "./provider.mjs";
+import {CODEX_URL,DEFAULT_NOTE,LIST_NOTE,S,VERSION} from "./provider.mjs";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** startWaitMs: how long a start or send waits for Cloud's first word. */
@@ -34,7 +34,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   // Shared protocol >= next release must preserve branch omission.
   providerDefaultBranch:true,
   notes:{
-   start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. Explicit branch may use the default project only when public GitHub HEAD verifies it immediately before launch; this is not a native pinned branch. No local repository is cloned.",
+   start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. A named branch may use the default project only when GitHub confirms, immediately before launch, that it is the repository's default (a private repository needs the service's own read-only GitHub token for that; otherwise leave the branch out to start on the default); this is not a native pinned branch. No local repository is cloned.",
    send_message:"Codex cloud takes a message only once the previous turn is confirmed complete.",
    interrupt_session:"Codex cloud cannot cancel a turn: it answers acknowledged: false and the turn goes on; stop it in Codex cloud.",
   },
@@ -71,7 +71,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
     if(t.wait==="auth"||t.status.state===S.FAILED)throw e;
     throw markStarted(e,s.id);
    }
-   return {sessionId:s.id,url:CODEX_URL,title:s.title,environmentId:env.id,launchId:null,repos:[env.repo],connectors:[],listed:true,note:[note,env.projectDefaultVerified?"Public default branch matched before launch; native checkout is not branch-pinned. Verify it in Codex Cloud.":null].filter(Boolean).join(" ")||null};
+   return {sessionId:s.id,url:CODEX_URL,title:s.title,environmentId:env.id,launchId:null,repos:[env.repo],connectors:[],listed:true,note:[note,env.projectDefaultVerified?DEFAULT_NOTE:null].filter(Boolean).join(" ")||null};
   },
   environments:{async list(limit){return provider.environmentList(limit);}},
   usage:{async plan(){try{return await provider.cli.planUsage();}catch{throw new BackendFailure("Cannot verify included ChatGPT plan usage; no usable allowance is reported.");}}},

@@ -14,8 +14,10 @@ env:
     required: true
     generated: true
   - name: SESSIONS_ENVIRONMENTS_JSON
-    description: 'Your saved Codex cloud environments, each with the repository and branch it is bound to, as a JSON list: [{"id":"ENVIRONMENT_ID","repo":"owner/name","branch":"main"}]. Use an optional nativeId for the exact account-qualified environment ID when id is a simple protocol alias. Sessions start only in these.'
+    description: 'Your saved Codex cloud environments, each with the repository and branch it is bound to, as a JSON list: [{"id":"ENVIRONMENT_ID","repo":"owner/name","branch":"main"}]. Use an optional nativeId for the exact account-qualified environment ID when id is a simple protocol alias. Without a match, a start uses Codex cloud''s default project, on the repository''s default branch only.'
     plain: true
+  - name: SESSIONS_GITHUB_TOKEN
+    description: "Optional. Lets a start name the default branch of a private repository without a saved environment. A fine-grained GitHub token with only Metadata: read, for only the repositories sessions may use. Choose one of your secrets, or type a new one on PCP's page. The service only looks up default branches with it; Codex never gets it."
 volumes:
   - name: data
     path: /data

@@ -13,6 +13,7 @@ import {createServer} from "../src/server.mjs";
 import {CodexSignIn} from "../src/signin.mjs";
 
 const environments=[{id:"saved_test",repo:"owner/repo",branch:"main"}];
+const URI="urn:kaperkunde:a2a:coding-sessions:v1";
 const thread="11111111-2222-4333-8444-555555555555";
 /** A Cloud turn that ends as `next` says: a reply, a failure, or nothing yet. */
 class Fake{
@@ -29,8 +30,8 @@ class Fake{
   emit({type:"turn.completed"});
  }
 }
-async function connected(cli){
- const provider=new Provider({cli,environments});
+async function connected(cli,envs=environments){
+ const provider=new Provider({cli,environments:envs});
  const server=createServer({provider,token:"test-token",publicUrl:"http://example.test/a2a"});
  await new Promise(r=>server.listen(0,"127.0.0.1",r));
  const url=new URL("http://127.0.0.1:"+server.address().port+"/mcp");
@@ -39,7 +40,12 @@ async function connected(cli){
  const call=(name,args={})=>client.callTool({name,arguments:args});
  const ok=async(name,args)=>{const r=await call(name,args);assert.ok(!r.isError,r.content[0].text);return r.structuredContent;};
  const code=r=>r._meta?.["gg.pcp/error"]?.code;
- return {url,client,call,ok,code,async close(){await client.close();await new Promise(r=>{server.close(r);server.closeAllConnections();});}};
+ /** The A2A door's SendMessage for a start: its task, or its error's message. */
+ const a2a=async(messageId,meta)=>{
+  const r=await fetch(new URL("/a2a",url),{method:"POST",headers:{authorization:"Bearer test-token"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"SendMessage",params:{message:{messageId,role:"ROLE_USER",parts:[{text:"read only"}],metadata:{[URI]:meta}}}})});
+  const {result,error}=await r.json();return result?.task??error.message;
+ };
+ return {url,client,a2a,call,ok,code,async close(){await client.close();await new Promise(r=>{server.close(r);server.closeAllConnections();});}};
 }
 
 test("/mcp needs the bearer and serves only what Codex has, reads apart from writes",async()=>{
@@ -89,6 +95,37 @@ test("shared MCP preserves omitted branch and starts default project without sav
   assert.equal(cli.calls[0].environmentId,undefined);
   assert.equal(m.code(await m.call("start_session",{...args,branch:"main"})),"refused");
   assert.equal(cli.calls.length,1);
+ }finally{await m.close();}
+});
+
+test("both doors start a named private default, and refuse each other case with its own reason",async()=>{
+ const cli=new Fake(),m=await connected(cli,[...environments,...["one","two"].map(n=>({id:"twin_"+n,repo:"owner/twin",branch:"main"}))]);
+ const lookups={"owner/private":{branch:"main"},"owner/tokenless":{reason:"no_token"},"owner/denied":{reason:"denied"},"owner/down":{reason:"unavailable"}};
+ cli.defaultBranch=async repo=>lookups[repo];
+ try{
+  const started=await m.ok("start_session",{repo:"owner/private",branch:"main",task:"read only"});
+  assert.equal(started.environment_id,"codex_default");assert.match(started.note,/not branch-pinned/);
+  const task=await m.a2a("private",{repo:"owner/private",branch:"main"});
+  assert.equal(task.status.state,"TASK_STATE_COMPLETED");assert.match(task.metadata[URI].start.note,/not branch-pinned/);
+  assert.deepEqual(cli.calls.map(c=>[c.projectRepo,c.environmentId]),[["owner/private",undefined],["owner/private",undefined]]);
+  for(const [repo,branch,environment,reason] of [
+   ["owner/private","feature",undefined,/not the repository's default branch/],
+   ["owner/tokenless","main",undefined,/has no GitHub token.*Leave the branch out/],
+   ["owner/denied","main",undefined,/no access.*Leave the branch out/],
+   ["owner/down","main",undefined,/GitHub did not answer.*Leave the branch out/],
+   ["owner/private","main","saved_test",/No saved Cloud environment of that id/],
+   ["owner/twin","main",undefined,/Multiple saved Cloud environments/],
+  ]){
+   const refused=await m.call("start_session",{repo,branch,task:"x",...(environment?{environment_id:environment}:{})});
+   assert.equal(m.code(refused),"refused");assert.match(refused.content[0].text,reason);
+   assert.match(await m.a2a(repo+branch,{repo,branch,...(environment?{environmentId:environment}:{})}),reason);
+  }
+  assert.equal((await m.call("start_session",{repo:"owner/private",branch:"main",task:"x",extra_repos:["owner/other"]})).isError,true);
+  assert.match(await m.a2a("extra",{repo:"owner/private",branch:"main",extraRepos:["owner/other"]}),/extraRepos limit 0/);
+  // The allowance is still checked before the turn.
+  cli.planUsage=async()=>{throw Error("no");};
+  assert.match((await m.call("start_session",{repo:"owner/private",branch:"main",task:"x"})).content[0].text,/allowance/);
+  assert.equal(cli.calls.length,2);
  }finally{await m.close();}
 });
 

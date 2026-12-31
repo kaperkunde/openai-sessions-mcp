@@ -32,8 +32,8 @@ export function nativeNeed(stderr) {
   return /approval|permission/i.test(line) ? "permission" : "question";
 }
 export const PROJECT_REPO = /^(?!.*\.git$)[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/i;
-// Only GitHub's public HEAD can be verified without a new credential. This is
-// the default at preflight, not a native pinned branch or a private repo probe.
+// GitHub's public HEAD needs no credential. This is the default at preflight,
+// not a native pinned branch; private repositories go to tokenDefaultBranch.
 export function parsePublicDefaultHead(output){
  const lines=String(output).trim().split(/\r?\n/);
  if(lines.length!==2)return null;
@@ -52,6 +52,26 @@ export async function publicDefaultBranch(repo,source,run=execFile){
   const out=await new Promise(resolve=>run("git",args,{cwd:dir,env,timeout:10000,maxBuffer:16384,encoding:"utf8"},(error,stdout)=>resolve(error?null:stdout)));
   return out===null?null:parsePublicDefaultHead(out);
  }catch{return null;}finally{if(dir)rmSync(dir,{recursive:true,force:true});}
+}
+/**
+ * The default branch by GitHub's repository metadata, read with the service's
+ * own read-only token: {branch}, or {reason} "denied" or "unavailable". Nothing
+ * of the token, the answer or an error leaves here but that.
+ */
+export async function tokenDefaultBranch(repo,token,run=fetch){
+ if(typeof repo!=="string"||!PROJECT_REPO.test(repo))return {reason:"denied"};
+ try{
+  const r=await run("https://api.github.com/repos/"+repo,{headers:{accept:"application/vnd.github+json",authorization:"Bearer "+token,"user-agent":"openai-sessions-mcp","x-github-api-version":"2022-11-28"},redirect:"manual",signal:AbortSignal.timeout(10000)});
+  if(r.status!==200){
+   await r.body?.cancel();
+   const limited=r.headers.get("x-ratelimit-remaining")==="0"||r.headers.has("retry-after");
+   // A redirect is a renamed repository: not the one that was asked for.
+   return {reason:[301,401,403,404].includes(r.status)&&!limited?"denied":"unavailable"};
+  }
+  const {full_name,default_branch}=await r.json();
+  if(typeof full_name!=="string"||full_name.toLowerCase()!==repo.toLowerCase()||typeof default_branch!=="string"||!default_branch)return {reason:"unavailable"};
+  return {branch:default_branch};
+ }catch{return {reason:"unavailable"};}
 }
 export function cloudCommand({environmentId, threadId, projectRepo}) {
   // The controller runs from private state, not the remote repository checkout.
@@ -78,10 +98,18 @@ export function isolatedEnv(source, codexHome) {
   return env;
 }
 export class CloudCli {
-  constructor({binary="codex",codexHome,cwd,timeoutMs=3600000,env=process.env}) {
+  #githubToken;
+  constructor({binary="codex",codexHome,cwd,timeoutMs=3600000,env=process.env,githubToken}) {
+    // Private, and never in this.env: Codex and git do not get it.
+    this.#githubToken=githubToken?.trim()||null;
     this.binary=binary; this.env=isolatedEnv(env,codexHome); this.cwd=cwd; this.timeoutMs=timeoutMs;
   }
-  async publicDefaultBranch(repo){return publicDefaultBranch(repo,this.env);}
+  /** {branch}, or {reason}: "no_token", "denied" or "unavailable". The token is used only where the public lookup fails. */
+  async defaultBranch(repo){
+    const branch=await publicDefaultBranch(repo,this.env);
+    if(branch)return {branch};
+    return this.#githubToken?tokenDefaultBranch(repo,this.#githubToken):{reason:"no_token"};
+  }
   async planUsage(){return readPlanUsage(this);}
   async auth() {
     return await new Promise((resolve,reject)=>{

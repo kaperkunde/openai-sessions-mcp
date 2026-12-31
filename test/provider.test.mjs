@@ -2,7 +2,7 @@ import {test} from "vitest";
 import {planFixture} from "./usage-fixture.mjs";
 import assert from "node:assert/strict";
 import {Provider,Store,URI} from "../src/provider.mjs";
-import {CloudCli,CliFailure,cloudCommand,isolatedEnv,cloudFailureCategory,publicDefaultBranch,parsePublicDefaultHead} from "../src/cli.mjs";
+import {CloudCli,CliFailure,cloudCommand,isolatedEnv,cloudFailureCategory,publicDefaultBranch,tokenDefaultBranch,parsePublicDefaultHead} from "../src/cli.mjs";
 import {createServer} from "../src/server.mjs";
 const thread="11111111-2222-4333-8444-555555555555";
 const environments=[{id:"saved_test",repo:"owner/repo",branch:"main"}];
@@ -64,25 +64,27 @@ test("common alias maps to exact account-qualified saved Cloud ID",async()=>{
  assert.equal(cli.calls[1].threadId,thread);
  assert.throws(()=>new Provider({cli,environments:[{...environments[0],nativeId:"account~--bad"}]}));
 });
-test("default project is automatic only for omitted branch; explicit branches require saved mapping",async()=>{
+test("default project is automatic for an omitted branch",async()=>{
  const cli=new Fake(),p=new Provider({cli,environments});
- const env=p.env({repo:"owner/other"});assert.equal(env.id,"codex_default");
- assert.equal(env.branch,undefined);assert.equal(p.env({repo:"owner/repo"}).id,"saved_test");
- for(const branch of ["main","feature"])assert.throws(()=>p.env({repo:"owner/other",branch}),/exact repository/);
- assert.throws(()=>p.env({repo:"owner/other",environmentId:"unknown"}));
+ const env=await p.resolveEnv({repo:"owner/other"});assert.equal(env.id,"codex_default");
+ assert.equal(env.branch,undefined);assert.equal((await p.resolveEnv({repo:"owner/repo"})).id,"saved_test");
+ for(const branch of ["main","feature"])await assert.rejects(p.resolveEnv({repo:"owner/other",branch}),/could not be verified/);
+ await assert.rejects(p.resolveEnv({repo:"owner/other",environmentId:"unknown"}),/No saved Cloud environment of that id/);
  const a=(await p.rpc("SendMessage",message("default","task",{metadata:{[URI]:{repo:"owner/other"}}}))).task;
  assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(cli.calls[0].projectRepo,"owner/other");assert.equal(cli.calls[0].environmentId,undefined);
  assert.deepEqual(cloudCommand({projectRepo:"owner/other"}),["exec","--cloud","--skip-git-repo-check","--json","-"]);
  assert.throws(()=>cloudCommand({projectRepo:"owner/../bad"}));
 });
 
-test("public explicit default is checked exactly, rejected on mismatch or unverified",async()=>{
+test("explicit default is checked exactly, rejected on mismatch or unverified",async()=>{
  const cli=new Fake(),p=new Provider({cli,environments});
- const checked=[];cli.publicDefaultBranch=async repo=>{checked.push(repo);return repo.toLowerCase()==="badpirate/badcam"?"master":null;};
+ const checked=[];cli.defaultBranch=async repo=>{checked.push(repo);return repo.toLowerCase()==="badpirate/badcam"?{branch:"master"}:{reason:"denied"};};
  assert.equal((await p.resolveEnv({repo:"owner/repo",branch:"main"})).id,"saved_test");assert.equal(checked.length,0);
  const accepted=await p.resolveEnv({repo:"BadPirate/badcam",branch:"master"});
  assert.equal(accepted.projectDefaultVerified,true);assert.equal(accepted.branch,"master");
- for(const request of [{repo:"BadPirate/badcam",branch:"main"},{repo:"BadPirate/badcam",branch:"Master"},{repo:"owner/private",branch:"master"},{repo:"BadPirate/badcam",branch:"feature"},{repo:"BadPirate/badcam",branch:"master",environmentId:"unknown"}])await assert.rejects(p.resolveEnv(request),/exact repository/);
+ for(const branch of ["main","Master","feature"])await assert.rejects(p.resolveEnv({repo:"BadPirate/badcam",branch}),/not the repository's default branch/);
+ await assert.rejects(p.resolveEnv({repo:"owner/private",branch:"master"}),/could not be verified.*no access/);
+ await assert.rejects(p.resolveEnv({repo:"BadPirate/badcam",branch:"master",environmentId:"unknown"}),/No saved Cloud environment of that id/);
  const task=(await p.rpc("SendMessage",message("verified-public","task",{metadata:{[URI]:{repo:"badpirate/BADCAM",branch:"master"}}}))).task;
  assert.equal(task.status.state,"TASK_STATE_COMPLETED");assert.equal(cli.calls[0].projectRepo,"badpirate/BADCAM");assert.equal(cli.calls[0].environmentId,undefined);assert.match(task.metadata[URI].start.note,/not branch-pinned/);
 });
@@ -96,13 +98,51 @@ test("public forge probe uses only exact canonical HTTPS, no credentials or git 
  assert.equal(await publicDefaultBranch("owner/../../bad",{},run),null);assert.equal(ran,1);
  assert.equal(await publicDefaultBranch("owner/private",{},(_c,_a,_o,done)=>done(Error("private"))),null);
 });
+test("private default is read from GitHub's metadata with the token, and nothing of it leaks",async()=>{
+ const token="fixture-github-token";let asked;
+ const answer=(status,body,headers={})=>async(url,opts)=>{asked={url,opts};return new Response(status===200?JSON.stringify(body):"private words",{status,headers});};
+ const repo={full_name:"Owner/Private",default_branch:"trunk"};
+ assert.deepEqual(await tokenDefaultBranch("owner/private",token,answer(200,repo)),{branch:"trunk"});
+ assert.equal(asked.url,"https://api.github.com/repos/owner/private");assert.equal(asked.opts.headers.authorization,"Bearer "+token);assert.equal(asked.opts.redirect,"manual");assert.ok(asked.opts.signal);
+ for(const status of [301,401,403,404])assert.deepEqual(await tokenDefaultBranch("owner/private",token,answer(status)),{reason:"denied"});
+ assert.deepEqual(await tokenDefaultBranch("owner/private",token,answer(403,null,{"x-ratelimit-remaining":"0"})),{reason:"unavailable"});
+ for(const run of [answer(500),answer(429),answer(200,{...repo,full_name:"owner/other"}),answer(200,{full_name:"owner/private"}),async()=>{throw Error(token);}])assert.deepEqual(await tokenDefaultBranch("owner/private",token,run),{reason:"unavailable"});
+ asked=null;assert.deepEqual(await tokenDefaultBranch("owner/../../user",token,answer(200,repo)),{reason:"denied"});assert.equal(asked,null);
+ const cli=new CloudCli({codexHome:"/tmp/home",env:{PATH:"/usr/bin",SESSIONS_GITHUB_TOKEN:token},githubToken:token});
+ assert.ok(!JSON.stringify(cli).includes(token));
+});
+test("a private default goes from the CLI's lookup to a start; the token is asked only when the public lookup fails",async()=>{
+ const fs=await import("node:fs/promises"),os=await import("node:os"),path=await import("node:path");
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),"codex-lookup-fixture-"));const real=globalThis.fetch;
+ try{
+  // A git that finds only owner/open in public.
+  await fs.writeFile(path.join(directory,"git"),"#!/bin/sh\ncase \"$*\" in *owner/open*) printf 'ref: refs/heads/main\\tHEAD\\n"+"a".repeat(40)+"\\tHEAD\\n';; *) exit 128;; esac\n",{mode:0o700});
+  const asked=[];globalThis.fetch=async url=>{asked.push(url);return Response.json({full_name:"owner/private",default_branch:"main"});};
+  const options={codexHome:directory,env:{PATH:directory+":/usr/bin:/bin"}};
+  const cli=new CloudCli({...options,githubToken:" fixture\n"});
+  assert.deepEqual(await cli.defaultBranch("owner/open"),{branch:"main"});assert.equal(asked.length,0);
+  assert.deepEqual(await cli.defaultBranch("owner/private"),{branch:"main"});assert.equal(asked.length,1);
+  assert.deepEqual(await new CloudCli(options).defaultBranch("owner/private"),{reason:"no_token"});assert.equal(asked.length,1);
+ }finally{globalThis.fetch=real;await fs.rm(directory,{recursive:true,force:true});}
+});
+test("a message repeated while its default branch is looked up starts one session",async()=>{
+ const cli=new Fake(),p=new Provider({cli,environments});
+ cli.defaultBranch=async()=>{await new Promise(r=>setTimeout(r,10));return {branch:"main"};};
+ const request=message("twice","task",{metadata:{[URI]:{repo:"owner/private",branch:"main"}}});
+ const [a,b]=await Promise.all([p.rpc("SendMessage",request),p.rpc("SendMessage",request)]);
+ assert.equal(a.task.id,b.task.id);assert.equal(cli.calls.length,1);
+ const held=(await p.rpc("SendMessage",message("held","original"))).task;
+ const reply=message("reply","owner/private@main",{taskId:held.id});
+ const [c,d]=await Promise.all([p.rpc("SendMessage",reply),p.rpc("SendMessage",reply)]);
+ assert.equal(c.task.status.state,"TASK_STATE_COMPLETED");assert.equal(d.task.id,c.task.id);assert.equal(cli.calls.length,2);
+});
 test("missing repo asks then uses exact allowlisted environment; unsupported fields refused",async()=>{
  const cli=new Fake(),p=new Provider({cli,environments});
  let a=(await p.rpc("SendMessage",message("m","original work"))).task;
  assert.equal(a.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(cli.calls.length,0);
  let b=(await p.rpc("SendMessage",message("m2","owner/repo",{taskId:a.id}))).task;
  assert.equal(b.id,a.id);assert.equal(cli.calls[0].prompt,"original work");
- await assert.rejects(p.rpc("SendMessage",message("m3","task",{metadata:{[URI]:{repo:"owner/repo",branch:"other"}}})),/exact repository/);
+ await assert.rejects(p.rpc("SendMessage",message("m3","task",{metadata:{[URI]:{repo:"owner/repo",branch:"other"}}})),/could not be verified/);
  await assert.rejects(p.rpc("SendMessage",message("m4","task",{metadata:{[URI]:{repo:"owner/repo",connectors:true}}})),/connectors/);
  assert.equal(cli.calls.length,1);
 });
