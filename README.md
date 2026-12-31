@@ -18,7 +18,7 @@ Both are behind the same bearer token and share one session store.
 | --- | --- | --- |
 | `provider_info` | read | `codex_cloud`; capabilities `environments`, `usage.plan`, `rename`, `signin`; `extra_repos` limit 0 |
 | `list_sessions` | read | Only sessions started through this service |
-| `get_session` | read | Last observed, not a live Cloud poll; `branch` is the branch the session pushed, looked up on GitHub ([below](#the-branch-a-session-pushed)) |
+| `get_session` | read | Last observed, not a live Cloud poll; `branch` is the branch the session pushed, compared on GitHub ([below](#the-branch-a-session-pushed)) |
 | `session_status` | read | State, events and replies of those sessions |
 | `plan_usage` | read | Included ChatGPT quota windows (5-hour and weekly), when verified from official account rate-limit RPC; no paid credit fallback |
 | `list_environments` | read | Saved environment bindings plus the default GitHub project option |
@@ -40,16 +40,29 @@ which have not been checked against a real Cloud prompt), with a
 
 Codex Cloud checkouts all start on a branch called `work`, and its CLI has no
 option for another. So a start adds a note to the task that gives the session a
-branch of its own, `codex/<session id>`. `get_session` answers that name as
-`branch` once GitHub shows it, and `null` until then: never the branch the
-session started from. It looks when no turn runs, first in public, then with
-`SESSIONS_GITHUB_TOKEN`; the CLI's events do not show pushes.
+branch of its own, `codex/<session id>`. When no turn runs, `get_session` looks
+for it on GitHub and compares it with the branch the session started from, as
+that was at the start and as it is now. The CLI's events do not show pushes.
 
-`null` therefore also covers what cannot be seen: a private repository without
-that token, a push to another branch that the task named, or a session started
-before this existed. With only **Metadata: read** a private push is seen
-through the repository's events, which GitHub can publish minutes to hours
-late; adding **Contents: read** to the token shows it at once.
+| What GitHub shows | `branch` | `pending_note` |
+| --- | --- | --- |
+| The branch, with changes | its name | nothing of it |
+| No such branch, or one without changes | `null` | nothing of it |
+| The branch, but not what is on it, or changes that are all in the start branch by now | its name | that the change is not verified |
+| Nothing, to a token that may see it late or never | `null` | that it is not known, and the name to look for |
+| No answer, or a private repository without a token | `null` | the same |
+
+So `null` means that nothing was pushed only when `pending_note` says nothing
+of the push: otherwise look for the branch before repeating the work. `branch`
+is never the one the session started from. A push to another branch that the
+task named is not seen, nor one of a session from before this existed.
+
+The lookup is public first, then with `SESSIONS_GITHUB_TOKEN`. **Metadata:
+read** is enough to see that a private branch was pushed, through the
+repository's events, which GitHub publishes minutes to hours late and not
+always. It cannot show what is on the branch, so that stays unverified; whoever
+can read the repository can compare it. Adding **Contents: read** is optional,
+and shows both at once.
 
 ## Installing
 
@@ -108,9 +121,9 @@ Git directory with a credential-free origin; no source is cloned here.
   only **Metadata: read**, limited to the repositories sessions may use. With it,
   a start may name a private repository's default branch without a saved
   environment, and `get_session` can see that a session pushed its branch there
-  (at once with **Contents: read** too, which is optional). It is sent only to
-  `api.github.com`, only after the public lookup failed, and is never passed to Codex or git, stored, logged or returned. It
-  gives Codex Cloud no access: that is the workspace's own GitHub connection.
+  (and what changed, at once, with **Contents: read** too, which is optional).
+  It is sent only to `api.github.com`, only after the public lookup failed, and is
+  never passed to Codex or git, stored, logged or returned. It gives Codex Cloud no access: that is the workspace's own GitHub connection.
   Without it, leave the branch out to start on a private repository's default.
 - `SESSIONS_PUBLIC_URL` is optional: the address on the A2A agent card.
 

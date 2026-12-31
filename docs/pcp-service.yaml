@@ -18,7 +18,7 @@ env:
     description: 'Optional: leave it empty to start on any repository''s default branch. Only for saved Codex cloud environments, or another branch: a JSON list like [{"id":"ENVIRONMENT_ID","repo":"owner/name","branch":"main"}]. nativeId holds the full native ID when that is not a plain name.'
     plain: true
   - name: SESSIONS_GITHUB_TOKEN
-    description: "Optional, for private repositories: to name the default branch at a start and show the branch a session pushed. A fine-grained GitHub token with only Metadata: read, for only those; add Contents: read to see pushes at once, not hours later. Choose one of your secrets or add one. Codex never gets it."
+    description: "Optional, for private repositories: to name the default branch at a start and show the branch a session pushed. A fine-grained GitHub token with only Metadata: read, for only those; add Contents: read to see at once what a push changed. Choose one of your secrets or add one. Codex never gets it."
 volumes:
   - name: data
     path: /data
