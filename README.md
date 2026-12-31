@@ -59,8 +59,15 @@ environments to repositories and branches.
 - CLI commands are constructed as argument arrays, not shell interpolation:
   codex exec --cloud --env SAVED_ENV --json - ; and
   codex exec resume --cloud --json THREAD_UUID - .
-- Omit branch to let Codex provision a GitHub repository in the default Cloud environment; explicit branches still require an exact saved environment
-  mapping (including requested repo and branch). The default path uses only a temporary empty Git directory with a credential-free origin; no local source clone. The remote service chooses the repository default branch. For an explicit branch without a saved mapping, the branch must match GitHub’s current default exactly. The provider checks public HEAD first, then optionally reads repository metadata over HTTPS with a ten-second timeout and redirects disabled. Default selection is not branch-pinned, so verify remote checkout before broader automatic use. The MCP path requires the shared protocol release that preserves omitted branches.
+- A matching saved environment takes precedence. Without one, omit the
+  branch to use the repository default in the default Cloud project.
+  An explicit branch must match the current default exactly. The provider
+  checks public GitHub HEAD first, then optionally reads GitHub repository
+  metadata over HTTPS with a ten-second timeout and redirects disabled.
+  Other branches require a saved environment. The default project uses an
+  empty temporary Git directory with a credential-free origin. It clones
+  no source locally. Cloud chooses the branch at checkout, so verify the
+  checkout if the default could have changed since the check.
 
   For private repositories, inject a separate fine-grained GitHub token as
   `SESSIONS_GITHUB_METADATA_TOKEN` into the provider service only. Grant only
@@ -350,3 +357,7 @@ those things.
 
 No auth attempt, token creation, secret reading, Cloud run, or paid use was
 performed during this research.
+
+### Included usage admission
+
+Before each initial or resumed Cloud turn, the shared provider reads official ChatGPT account rate limits. Missing, ambiguous, stale, supplemental-credit or exhausted quota is refused before Cloud submission. A full window remains visible in plan_usage but is not admissible. A refusal is never replayed automatically; a fresh explicit follow-up may proceed after quota recovers. This is a local preflight, not an atomic billing guarantee: set workspace spend controls appropriately. No paid API or key fallback.

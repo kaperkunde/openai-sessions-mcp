@@ -92,6 +92,20 @@ test("shared MCP preserves omitted branch and starts default project without sav
  }finally{await m.close();}
 });
 
+test("MCP denies unverified or exhausted allowance before Cloud start and follow-up",async()=>{
+ const cli=new Fake(),m=await connected(cli);
+ const start={repo:"owner/repo",task:"read only"};
+ try{
+  cli.planUsage=async()=>{throw Error("synthetic private diagnostic");};
+  const denied=await m.call("start_session",start);assert.equal(m.code(denied),"refused");assert.equal(cli.calls.length,0);
+  assert.match(denied.content[0].text,/Nothing was submitted/);assert.doesNotMatch(JSON.stringify(denied),/synthetic private diagnostic|Session .* started/);
+  cli.planUsage=async()=>planFixture();const {session_id}=await m.ok("start_session",start);assert.equal(cli.calls.length,1);
+  cli.planUsage=async()=>{const p=planFixture();p.weekly[0].used_percent=100;return p;};
+  assert.equal((await m.ok("plan_usage")).weekly[0].used_percent,100);
+  const follow=await m.call("send_message",{session_id,message:"again"});assert.equal(m.code(follow),"refused");assert.equal(cli.calls.length,1);
+  cli.planUsage=async()=>planFixture();await m.ok("send_message",{session_id,message:"fresh explicit request"});assert.equal(cli.calls.length,2);assert.equal(cli.calls[1].threadId,thread);
+ }finally{await m.close();}
+});
 test("interrupt is never acknowledged, and a busy session takes no message",async()=>{
  const cli=new Fake();cli.next="hang";const m=await connected(cli);
  try{
@@ -138,7 +152,7 @@ test("signed out refuses before anything is recorded; an ambiguous start names i
 });
 
 test("a slow submission answers with a note instead of blocking",async()=>{
- const cli={async auth(){},run:()=>new Promise(()=>{})};
+ const cli={async auth(){},async planUsage(){return planFixture();},run:()=>new Promise(()=>{})};
  const backend=codexBackend(new Provider({cli,environments}),{startWaitMs:10});
  const started=await backend.start({repos:[{repo:"owner/repo",branch:"main"}],task:"t",title:"t"});
  assert.match(started.note,/do not send it again/);
@@ -176,7 +190,8 @@ test("MCP and A2A require an exact verified default without a saved binding",asy
   SESSIONS_GITHUB_METADATA_TOKEN:"fixture-only",SESSIONS_GITHUB_METADATA_REPOS:"Owner/Private"
  }});
  assert.doesNotMatch(JSON.stringify([probe,probe.env]),/fixture-only/);
- let reply,requests=0;
+ let reply,requests=0,usageChecks=0;
+ cli.planUsage=async()=>{usageChecks++;return planFixture();};
  cli.publicDefaultBranch=async()=>null;
  cli.metadataDefaultBranch=repo=>probe.metadataDefaultBranch(repo,async(url,options)=>{
   requests++;
@@ -214,6 +229,7 @@ test("MCP and A2A require an exact verified default without a saved binding",asy
    reply=Response.json({full_name:"Owner/Private",default_branch:"main"});
    assert.match(await start("main"),/not branch-pinned/);
    assert.equal(cli.calls.at(-1).projectRepo,"owner/private");
+   assert.equal(usageChecks,cli.calls.length);
   }
   assert.equal(cli.calls.length,2);
  }finally{await m.close();}

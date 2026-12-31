@@ -23,6 +23,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   clearTimeout(timer);
   if(late)return "Codex cloud has not confirmed the submission yet: read session_status, and do not send it again.";
   if(t.wait==="auth")throw new SignedOut("Codex cloud is signed out. Nothing was submitted.");
+  if(t.admissionDenied)throw new Refusal("Included ChatGPT allowance is not verified or is exhausted. Nothing was submitted.");
   if(t.status.state===S.FAILED)throw new BackendFailure("Could not verify the ChatGPT login. Nothing was submitted.");
   if(t.wait==="uncertain")throw new BackendFailure("Cloud submission could not be confirmed"+(t.diagnostic?" ("+t.diagnostic+")":"")+". It may have been submitted: inspect Codex cloud, and do not send it again.");
   return provider.pendingNote(s);
@@ -33,7 +34,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   // Shared protocol >= next release must preserve branch omission.
   providerDefaultBranch:true,
   notes:{
-   start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. Explicit branch may use the default project only when GitHub verifies it as the default immediately before launch; this is not a native pinned branch. No local repository is cloned.",
+   start_session:"Choose a saved environment for a non-default branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. Explicit branch may use the default project only when GitHub verifies it as the default immediately before launch; this is not a native pinned branch. No local repository is cloned.",
    send_message:"Codex cloud takes a message only once the previous turn is confirmed complete.",
    interrupt_session:"Codex cloud cannot cancel a turn: it answers acknowledged: false and the turn goes on; stop it in Codex cloud.",
   },
