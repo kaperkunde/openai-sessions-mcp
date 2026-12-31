@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // `codex login` and `codex login status`, for the sign-in tests. The callback
-// port comes from a file in CODEX_HOME (the child's environment is isolated).
-import {existsSync,readFileSync,writeFileSync} from "node:fs";
+// port comes from a file next to this one (the child's environment is isolated).
+// Like the pinned CLI, a login deletes the one on file as it starts.
+import {existsSync,readFileSync,rmSync,writeFileSync} from "node:fs";
 import {createServer} from "node:http";
-import {join} from "node:path";
-const home=process.env.CODEX_HOME,argv=process.argv.slice(2).join(" "),done=join(home,"signed-in");
+import {dirname,join} from "node:path";
+const home=process.env.CODEX_HOME,argv=process.argv.slice(2).join(" "),done=join(home,"auth.json");
 if(argv==="login status"){console.log(existsSync(done)?"Logged in using ChatGPT":"Not logged in");process.exit(existsSync(done)?0:1);}
 if(argv!=="login")process.exit(9);
-const port=Number(readFileSync(join(home,"port"),"utf8"));
+rmSync(done,{force:true});
+const port=Number(readFileSync(join(dirname(process.argv[1]),"port"),"utf8"));
 const server=createServer((req,res)=>{
   const url=new URL(req.url,"http://localhost");
   if(url.pathname==="/auth/callback"){
@@ -17,7 +19,7 @@ const server=createServer((req,res)=>{
       res.writeHead(200);return res.end("synthetic-secret-marker",()=>process.exit(1));
     }
     if(url.searchParams.get("code")!=="good-code"){res.writeHead(400);return res.end();}
-    writeFileSync(done,"");res.writeHead(302,{location:`http://localhost:${port}/success`});return res.end();
+    writeFileSync(done,url.searchParams.get("account")??"");res.writeHead(302,{location:`http://localhost:${port}/success`});return res.end();
   }
   res.end("signed in",()=>process.exit(0));
 });

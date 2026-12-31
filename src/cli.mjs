@@ -132,6 +132,8 @@ export class CloudCli {
     this.#githubToken=githubToken?.trim()||null;
     this.binary=binary; this.env=isolatedEnv(env,codexHome); this.cwd=cwd; this.timeoutMs=timeoutMs;
   }
+  /** Whether private default branches can be looked up. */
+  get hasGithubToken(){return this.#githubToken!==null;}
   /** {branch}, or {reason}: "no_token", "denied" or "unavailable". The token is used only where the public lookup fails. */
   async defaultBranch(repo){
     const branch=await publicDefaultBranch(repo,this.env);
@@ -144,9 +146,9 @@ export class CloudCli {
     return found??(this.#githubToken?tokenHasBranch(repo,branch,this.#githubToken):false);
   }
   async planUsage(){return readPlanUsage(this);}
-  async auth() {
+  async auth(env=this.env) {
     return await new Promise((resolve,reject)=>{
-      const p=spawn(this.binary,["login","status"],{env:this.env,cwd:this.cwd,stdio:["ignore","pipe","pipe"]});
+      const p=spawn(this.binary,["login","status"],{env,cwd:this.cwd,stdio:["ignore","pipe","pipe"]});
       let output="",done=false;
       const timer=setTimeout(()=>{p.kill(); finish(new CliFailure("unavailable","Codex login status timed out"));},15000);
       function finish(error,value){if(done)return;done=true;clearTimeout(timer);error?reject(error):resolve(value);}
