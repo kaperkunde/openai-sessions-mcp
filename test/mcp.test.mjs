@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {chmod,copyFile,mkdtemp,rm,writeFile} from "node:fs/promises";
+import {chmod,copyFile,mkdtemp,readFile,readdir,rm,writeFile} from "node:fs/promises";
 import {createServer as tcp} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -56,11 +56,29 @@ test("/mcp needs the bearer and serves only what Codex has, reads apart from wri
   assert.deepEqual(tools.map(t=>[t.name,t.annotations.readOnlyHint]),[
    ["provider_info",true],["list_sessions",true],["get_session",true],["session_status",true],
    ["start_session",false],["send_message",false],["interrupt_session",false],
-   ["list_environments",true],["plan_usage",true],["login_status",true],["login_start",false],["login_finish",false],
+   ["list_environments",true],["plan_usage",true],["login_status",true],["login_start",false],["login_finish",false],["setup_status",true],
   ]);
   assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","usage.plan","signin"]);
   const usage=await m.ok("plan_usage");assert.equal(usage.five_hour.used_percent,12);assert.equal(usage.weekly[0].key,"seven_day");assert.equal(usage.extra_usage.enabled,false);
   assert.deepEqual((await m.ok("list_environments")).environments,[{id:"saved_test",name:"owner/repo@main",kind:"codex_cloud"},{id:"codex_default",name:"Default Cloud project (repository default branch)",kind:"codex_cloud"}]);
+ }finally{await m.close();}
+});
+
+test("setup_status says whose step is missing, without starting anything",async()=>{
+ const cli=new Fake(),m=await connected(cli,[]);
+ const plan=used=>{const p=planFixture();p.weekly[0].used_percent=used;return p;};
+ try{
+  const read=async()=>{const {state,allowance,next}=await m.ok("setup_status");return [state,allowance,next];};
+  cli.signedIn=false;
+  let [state,allowance,next]=await read();assert.deepEqual([state,allowance],["setup_required",null]);assert.match(next,/sign-in page in PCP/);
+  cli.signedIn=true;
+  assert.deepEqual((await read()).slice(0,2),["ready","included"]);
+  cli.planUsage=async()=>plan(100);assert.deepEqual((await read()).slice(0,2),["limited","exhausted"]);
+  cli.planUsage=async()=>{throw Error("synthetic private diagnostic");};
+  [state,allowance,next]=await read();assert.deepEqual([state,allowance],["limited","unverified"]);assert.doesNotMatch(next,/synthetic/);
+  cli.auth=async()=>{throw new CliFailure("unavailable","x");};assert.deepEqual((await read()).slice(0,2),["unavailable",null]);
+  const {saved_environments,private_branch_lookup}=await m.ok("setup_status");
+  assert.deepEqual([saved_environments,private_branch_lookup,cli.calls.length],[0,false,0]);
  }finally{await m.close();}
 });
 
@@ -210,7 +228,7 @@ test("the sign-in drives codex login, and takes only its own pasted address",asy
   assert.match(started.url,/^https:\/\/auth\.openai\.com\/oauth\/authorize\?/);
   assert.equal((await signin.status()).login_pending,true);
   // PCP shows next to the owner: one line, at most 500 characters.
-  assert.match(started.next,/^Sign in [^\n]*copy that whole address[^\n]*$/);assert.ok(started.next.length<=500);
+  assert.match(started.next,/^Sign in [^\n]*127\.0\.0\.1[^\n]*copy that whole address[^\n]*$/);assert.ok(started.next.length<=500);
   for(const wrong of ["good-code",callback("good-code","other"),`http://example.com:${port}/auth/callback?state=fixture-state`,`http://localhost:1/auth/callback?state=fixture-state`,`http://localhost:${port}/shutdown?state=fixture-state`])
    await assert.rejects(signin.finish(wrong),/address|sign-in/);
   await assert.rejects(signin.finish(callback("bad-code")),e=>/did not take/.test(e.message)&&!e.message.includes("bad-code"));
@@ -219,5 +237,19 @@ test("the sign-in drives codex login, and takes only its own pasted address",asy
   await signin.start();
   assert.deepEqual(await signin.finish(` ${callback("good-code")} `),{signed_in:true,email:null,organization:null});
   assert.equal((await signin.status()).login_pending,false);
+  // Signing in again keeps the login on file until the new one is complete.
+  const onFile=()=>readFile(join(home,"auth.json"),"utf8");
+  await writeFile(join(home,"auth.json"),"first");
+  await signin.start();
+  assert.equal((await signin.status()).signed_in,true);
+  for(const [given,why] of [[callback("exchange-failed"),/token exchange failed/],[callback("bad-code"),/did not take/],[`http://127.0.0.1:${port}/auth/callback?error=access_denied&error_description=synthetic-secret-marker&state=fixture-state`,/without access \(access_denied\).*admin/]]){
+   if(!(await signin.status()).login_pending)await signin.start();
+   await assert.rejects(signin.finish(given),e=>why.test(e.message)&&!e.message.includes("synthetic-secret-marker"));
+   assert.equal(await onFile(),"first");assert.equal((await signin.status()).signed_in,true);
+  }
+  await signin.start();
+  assert.equal((await signin.finish(callback("good-code").replace("http://localhost","127.0.0.1")+"&account=second")).signed_in,true);
+  assert.equal(await onFile(),"second");
+  assert.deepEqual((await readdir(home)).filter(n=>n.startsWith("signin-")),[]);
  }finally{signin.close();await rm(home,{recursive:true,force:true});}
 });

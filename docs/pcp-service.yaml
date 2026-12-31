@@ -1,10 +1,11 @@
 # PCP's service definition for this server (PCP launches it on your SSH server).
-# image: the digest the publish job prints; the zeros stand until the first one.
+# image: a published build, by the digest its publish job prints; PCP offers newer
+# ones from source. test/install.test.mjs holds this file to PCP's limits.
 pcp_format: 6
 version: 1
 name: Codex cloud sessions
-description: "Coding sessions on OpenAI's Codex cloud, on your own ChatGPT login: start one in a saved environment, list the ones it started, read what one said, send a follow-up. As an MCP server with 11 tools: 6 read, 5 write. Codex cloud's CLI cannot cancel a turn or answer its prompts. You sign in on PCP's sign-in page: after signing in, your browser shows a localhost page that does not load; copy its whole address and paste it as the code."
-image: ghcr.io/kaperkunde/openai-sessions-mcp@sha256:0000000000000000000000000000000000000000000000000000000000000000
+description: "Coding sessions on OpenAI's Codex cloud, on your own ChatGPT login: start one on a GitHub repository, list the ones it started, read what one said, send a follow-up. Your one step after the launch is to sign in on PCP's sign-in page: your browser ends on a page at 127.0.0.1 that does not load, as expected; copy its whole address and paste it as the code. Runs only on your plan's included allowance, never on paid credits or an API key. Codex cloud's CLI cannot cancel a turn or answer its prompts, and Codex needs its own access to the repository, from ChatGPT's GitHub connection."
+image: ghcr.io/kaperkunde/openai-sessions-mcp@sha256:e8e5d8462620cdb7c77c5356013e0020e24e59aef94312ed3b2619d90f7272ae
 source: ghcr.io/kaperkunde/openai-sessions-mcp:latest
 ports:
   - container: 8080
@@ -14,10 +15,10 @@ env:
     required: true
     generated: true
   - name: SESSIONS_ENVIRONMENTS_JSON
-    description: 'Your saved Codex cloud environments, each with the repository and branch it is bound to, as a JSON list: [{"id":"ENVIRONMENT_ID","repo":"owner/name","branch":"main"}]. Use an optional nativeId for the exact account-qualified environment ID when id is a simple protocol alias. Without a match, a start uses Codex cloud''s default project, on the repository''s default branch only.'
+    description: 'Optional: leave it empty to start on any repository''s default branch. Only for saved Codex cloud environments, or another branch: a JSON list like [{"id":"ENVIRONMENT_ID","repo":"owner/name","branch":"main"}]. nativeId holds the full native ID when that is not a plain name.'
     plain: true
   - name: SESSIONS_GITHUB_TOKEN
-    description: "Optional. Lets a start name the default branch of a private repository without a saved environment. A fine-grained GitHub token with only Metadata: read, for only the repositories sessions may use. Choose one of your secrets, or type a new one on PCP's page. The service only looks up default branches with it; Codex never gets it."
+    description: "Optional: only for starts that name a private repository's default branch; without a branch none is needed. A fine-grained GitHub token with only Metadata: read, for only those repositories. Choose one of your secrets or add one. It only looks up default branches; Codex never gets it."
 volumes:
   - name: data
     path: /data

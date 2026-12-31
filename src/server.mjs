@@ -10,6 +10,7 @@ import {Provider,Store,RpcError,VERSION} from "./provider.mjs";
 import {codexBackend} from "./backend.mjs";
 import {CodexSignIn} from "./signin.mjs";
 import {CloudCli} from "./cli.mjs";
+import {setupTool} from "./setup.mjs";
 function matches(a,b){const x=Buffer.from(a??""),y=Buffer.from(b??"");return x.length===y.length&&timingSafeEqual(x,y);}
 const MAX_BODY_BYTES=200000;
 /** A Node request as the fetch Request the MCP handler takes. */
@@ -25,7 +26,7 @@ function sendWeb(res,response){
 }
 export function createServer({provider,token,publicUrl,backend=codexBackend(provider,{signin:new CodexSignIn({cli:provider.cli})})}){
  if(!token||!publicUrl)throw Error("Private bearer token and publicUrl are required");
- const mcp=createMcpHandler(()=>createSessionsMcpServer(backend),{legacy:"stateless",maxRequestBodySize:MAX_BODY_BYTES});
+ const mcp=createMcpHandler(()=>createSessionsMcpServer(backend,{extraTools:[setupTool(provider)]}),{legacy:"stateless",maxRequestBodySize:MAX_BODY_BYTES});
  const reply=(res,code,obj)=>{res.writeHead(code,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(obj));};
  return http.createServer(async(req,res)=>{
   let id=null;

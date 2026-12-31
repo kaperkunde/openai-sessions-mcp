@@ -53,6 +53,13 @@ jobs:
           curl -fsS -X POST "http://$endpoint/mcp" -H "Authorization: Bearer $token" \
             -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d "$init" | grep -q codex_cloud
           curl -fsS "http://$endpoint/openapi.json" | jq -e '.paths["/a2a"].post.operationId == "a2a_call"'
+      - name: Install on an empty volume, as PCP does (no credentials or Cloud calls)
+        run: test/packaged-install.sh openai-sessions-fixture
+      - name: The image the PCP service definition names can be pulled
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "$(awk '$1=="image:"{print $2}' docs/pcp-service.yaml)" >/dev/null
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest

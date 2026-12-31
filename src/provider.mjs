@@ -69,10 +69,12 @@ export class Store{
   constructor(path){this.path=path;this.data=newData();if(path){try{this.data=JSON.parse(readFileSync(path,"utf8"));}catch(e){if(e.code!=="ENOENT")throw e;}}}
   save(){if(!this.path)return;mkdirSync(dirname(this.path),{recursive:true,mode:0o700});const tmp=this.path+".tmp";writeFileSync(tmp,JSON.stringify(this.data),{mode:0o600});renameSync(tmp,this.path);}
 }
+/** Whether a list of saved environments can be used: each with an id, a repository and a branch. */
+export const validEnvironments=list=>Array.isArray(list)&&list.every(e=>typeof e?.id==="string"&&e.id!==DEFAULT_ID&&ID.test(e.id)&&typeof nativeEnv(e)==="string"&&nativeEnv(e).length<=200&&CLOUD_ENV_ID.test(nativeEnv(e))&&REPO.test(e.repo)&&typeof e.branch==="string");
 export class Provider{
  constructor({cli,environments,store=new Store(),name="Codex cloud"}){
   this.cli=cli;this.store=store;this.d=store.data;this.environments=environments;this.name=name;this.jobs=new Map();this.locks=new Set();
-  if(!Array.isArray(environments)||environments.some(e=>typeof e.id!=="string"||e.id===DEFAULT_ID||!ID.test(e.id)||typeof nativeEnv(e)!=="string"||nativeEnv(e).length>200||!CLOUD_ENV_ID.test(nativeEnv(e))||!REPO.test(e.repo)||typeof e.branch!=="string"))throw Error("Invalid saved-environment allowlist");
+  if(!validEnvironments(environments))throw Error("Invalid saved-environment allowlist");
   // Unknown completion after a restart is never retried automatically.
   for(const t of Object.values(this.d.tasks))if(running.has(t.status.state)){status(t,S.INPUT_REQUIRED,"Provider restarted while Cloud work may have been submitted. Inspect the native Cloud thread; no retry will be attempted.");t.wait="uncertain";}
   this.store.save();
