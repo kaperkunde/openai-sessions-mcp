@@ -4,8 +4,8 @@
 pcp_format: 6
 version: 1
 name: Codex cloud sessions
-description: "Coding sessions on OpenAI's Codex cloud, on your own ChatGPT login: start one on a GitHub repository, list the ones it started, read what one said, send a follow-up. Your one step after the launch is to sign in on PCP's sign-in page: your browser ends on a page at 127.0.0.1 that does not load, as expected; copy its whole address and paste it as the code. Runs only on your plan's included allowance, never on paid credits or an API key. Codex cloud's CLI cannot cancel a turn or answer its prompts, and Codex needs its own access to the repository, from ChatGPT's GitHub connection."
-image: ghcr.io/kaperkunde/openai-sessions-mcp@sha256:e8e5d8462620cdb7c77c5356013e0020e24e59aef94312ed3b2619d90f7272ae
+description: "Coding sessions on OpenAI's Codex cloud, on your own ChatGPT login: start one on a GitHub repository, list the ones it started, read what one said, send a follow-up, rename one in this service's list. Your one step after the launch is to sign in on PCP's sign-in page: your browser ends on a page at 127.0.0.1 that does not load, as expected; copy its whole address and paste it as the code. Runs only on your plan's included allowance, never on paid credits or an API key. Codex cloud's CLI cannot cancel a turn or answer its prompts, and Codex needs its own access to the repository, from ChatGPT's GitHub connection."
+image: ghcr.io/kaperkunde/openai-sessions-mcp@sha256:6843831fb1ecae046e9d595407aa1d29e9b7ca8053cbc4ec241735c9c1f611cc
 source: ghcr.io/kaperkunde/openai-sessions-mcp:latest
 ports:
   - container: 8080
@@ -18,7 +18,7 @@ env:
     description: 'Optional: leave it empty to start on any repository''s default branch. Only for saved Codex cloud environments, or another branch: a JSON list like [{"id":"ENVIRONMENT_ID","repo":"owner/name","branch":"main"}]. nativeId holds the full native ID when that is not a plain name.'
     plain: true
   - name: SESSIONS_GITHUB_TOKEN
-    description: "Optional: only for starts that name a private repository's default branch; without a branch none is needed. A fine-grained GitHub token with only Metadata: read, for only those repositories. Choose one of your secrets or add one. It only looks up default branches; Codex never gets it."
+    description: "Optional, for private repositories: to name the default branch at a start and show the branch a session pushed. A fine-grained GitHub token with only Metadata: read, for only those; add Contents: read to see pushes at once, not hours later. Choose one of your secrets or add one. Codex never gets it."
 volumes:
   - name: data
     path: /data

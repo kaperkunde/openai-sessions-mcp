@@ -2,7 +2,7 @@ import {test} from "vitest";
 import {planFixture} from "./usage-fixture.mjs";
 import assert from "node:assert/strict";
 import {Provider,Store,URI} from "../src/provider.mjs";
-import {CloudCli,CliFailure,cloudCommand,isolatedEnv,cloudFailureCategory,publicDefaultBranch,tokenDefaultBranch,parsePublicDefaultHead} from "../src/cli.mjs";
+import {CloudCli,CliFailure,cloudCommand,isolatedEnv,cloudFailureCategory,publicDefaultBranch,tokenDefaultBranch,tokenHasBranch,parsePublicDefaultHead} from "../src/cli.mjs";
 import {createServer} from "../src/server.mjs";
 const thread="11111111-2222-4333-8444-555555555555";
 const environments=[{id:"saved_test",repo:"owner/repo",branch:"main"}];
@@ -125,6 +125,30 @@ test("a private default goes from the CLI's lookup to a start; the token is aske
   assert.deepEqual(await new CloudCli(options).defaultBranch("owner/private"),{reason:"no_token"});assert.equal(asked.length,1);
  }finally{globalThis.fetch=real;await fs.rm(directory,{recursive:true,force:true});}
 });
+test("a pushed branch is looked up in public first, then with the token",async()=>{
+ const fs=await import("node:fs/promises"),os=await import("node:os"),path=await import("node:path");
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),"codex-branch-fixture-"));const real=globalThis.fetch;
+ try{
+  // A git that reads only owner/open, which has only codex/there.
+  await fs.writeFile(path.join(directory,"git"),"#!/bin/sh\ncase \"$*\" in *owner/open*refs/heads/codex/there) printf '"+"a".repeat(40)+"\\trefs/heads/codex/there\\n';; *owner/open*) ;; *) exit 128;; esac\n",{mode:0o700});
+  let asked=0;globalThis.fetch=async()=>{asked++;return Response.json({name:"codex/there"});};
+  const options={codexHome:directory,env:{PATH:directory+":/usr/bin:/bin"}},cli=new CloudCli({...options,githubToken:"fixture"});
+  assert.deepEqual([await cli.hasBranch("owner/open","codex/there"),await cli.hasBranch("owner/open","codex/other")],[true,false]);assert.equal(asked,0);
+  assert.equal(await cli.hasBranch("owner/private","codex/there"),true);assert.equal(asked,1);
+  assert.equal(await new CloudCli(options).hasBranch("owner/private","codex/there"),false);assert.equal(asked,1);
+ }finally{globalThis.fetch=real;await fs.rm(directory,{recursive:true,force:true});}
+});
+test("a token that may not read branches finds a push in the repository's events",async()=>{
+ const urls=[],github=events=>async(url,opts)=>{urls.push(url);assert.equal(opts.headers.authorization,"Bearer fixture");return url.includes("/branches/")?new Response("",{status:403}):events;};
+ const has=events=>tokenHasBranch("owner/private","codex/x","fixture",github(events));
+ const push={type:"PushEvent",payload:{ref:"refs/heads/codex/x"}},ref=(type,name="codex/x",ref_type="branch")=>({type,payload:{ref:name,ref_type}});
+ assert.equal(await has(Response.json([{type:"WatchEvent",payload:{}},push])),true);
+ assert.deepEqual(urls,["https://api.github.com/repos/owner/private/branches/codex%2Fx","https://api.github.com/repos/owner/private/events?per_page=100"]);
+ assert.equal(await has(Response.json([ref("CreateEvent")])),true);
+ for(const events of [[],[ref("CreateEvent","codex/y"),ref("CreateEvent","codex/x","tag")],[ref("DeleteEvent"),push]])assert.equal(await has(Response.json(events)),false);
+ assert.equal(await has(new Response("",{status:404})),false);
+ assert.equal(await tokenHasBranch("owner/private","codex/x","fixture",async()=>{throw Error("down");}),false);
+});
 test("a message repeated while its default branch is looked up starts one session",async()=>{
  const cli=new Fake(),p=new Provider({cli,environments});
  cli.defaultBranch=async()=>{await new Promise(r=>setTimeout(r,10));return {branch:"main"};};
@@ -141,7 +165,7 @@ test("missing repo asks then uses exact allowlisted environment; unsupported fie
  let a=(await p.rpc("SendMessage",message("m","original work"))).task;
  assert.equal(a.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(cli.calls.length,0);
  let b=(await p.rpc("SendMessage",message("m2","owner/repo",{taskId:a.id}))).task;
- assert.equal(b.id,a.id);assert.equal(cli.calls[0].prompt,"original work");
+ assert.equal(b.id,a.id);assert.ok(cli.calls[0].prompt.startsWith("original work\n\n---\n"));
  await assert.rejects(p.rpc("SendMessage",message("m3","task",{metadata:{[URI]:{repo:"owner/repo",branch:"other"}}})),/could not be verified/);
  await assert.rejects(p.rpc("SendMessage",message("m4","task",{metadata:{[URI]:{repo:"owner/repo",connectors:true}}})),/connectors/);
  assert.equal(cli.calls.length,1);
@@ -196,7 +220,7 @@ test("HTTP agent card, authenticated A2A RPC endpoints, honest capabilities",asy
  const server=createServer({provider:p,token:"test-token",publicUrl:"http://example.test/a2a"});
  await new Promise(r=>server.listen(0,"127.0.0.1",r));const url="http://127.0.0.1:"+server.address().port;
  try{
-  const c=await (await fetch(url+"/.well-known/agent-card.json")).json();assert.deepEqual(c.capabilities.extensions[0].params.methods,["sessions/list","sessions/get","sessions/status","sessions/interrupt","environments/list","usage/plan"]);assert.equal(c.capabilities.streaming,true);
+  const c=await (await fetch(url+"/.well-known/agent-card.json")).json();assert.deepEqual(c.capabilities.extensions[0].params.methods,["sessions/list","sessions/get","sessions/status","sessions/interrupt","sessions/rename","environments/list","usage/plan"]);assert.equal(c.capabilities.streaming,true);
   const body=JSON.stringify({jsonrpc:"2.0",id:1,method:"SendMessage",params:start()});
   assert.equal((await fetch(url+"/a2a",{method:"POST",body})).status,401);
   const response=await (await fetch(url+"/a2a",{method:"POST",headers:{authorization:"Bearer test-token","a2a-version":"1.0"},body})).json();

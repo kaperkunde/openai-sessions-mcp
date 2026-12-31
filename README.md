@@ -16,9 +16,9 @@ Both are behind the same bearer token and share one session store.
 
 | Tool | Tier | What Codex does |
 | --- | --- | --- |
-| `provider_info` | read | `codex_cloud`; capabilities `environments`, `usage.plan`, `signin`; `extra_repos` limit 0 |
+| `provider_info` | read | `codex_cloud`; capabilities `environments`, `usage.plan`, `rename`, `signin`; `extra_repos` limit 0 |
 | `list_sessions` | read | Only sessions started through this service |
-| `get_session` | read | Last observed, not a live Cloud poll |
+| `get_session` | read | Last observed, not a live Cloud poll; `branch` is the branch the session pushed, looked up on GitHub ([below](#the-branch-a-session-pushed)) |
 | `session_status` | read | State, events and replies of those sessions |
 | `plan_usage` | read | Included ChatGPT quota windows (5-hour and weekly), when verified from official account rate-limit RPC; no paid credit fallback |
 | `list_environments` | read | Saved environment bindings plus the default GitHub project option |
@@ -26,6 +26,7 @@ Both are behind the same bearer token and share one session store.
 | `start_session` | write | One repository, saved environment or default Cloud project; `connectors` only `false` |
 | `send_message` | write | Only once the previous turn is confirmed complete |
 | `interrupt_session` | write | Always `acknowledged: false`: Codex Cloud cannot cancel |
+| `rename_session` | write | The title this service keeps and lists; the thread's name in Codex Cloud stays |
 | `login_start` | write | Starts `codex login` and answers its address |
 | `login_finish` | write | Takes the address the browser ended on |
 | `setup_status` | read | `ready`, `setup_required` (the owner's sign-in), `limited` (the account's allowance) or `unavailable`, and what to do next |
@@ -34,6 +35,21 @@ A native prompt ends the CLI's turn: the state is `needs_answer` for a
 question and `needs_permission` for an approval (read from the CLI's words,
 which have not been checked against a real Cloud prompt), with a
 `pending_note`. Nothing is answered from here.
+
+### The branch a session pushed
+
+Codex Cloud checkouts all start on a branch called `work`, and its CLI has no
+option for another. So a start adds a note to the task that gives the session a
+branch of its own, `codex/<session id>`. `get_session` answers that name as
+`branch` once GitHub shows it, and `null` until then: never the branch the
+session started from. It looks when no turn runs, first in public, then with
+`SESSIONS_GITHUB_TOKEN`; the CLI's events do not show pushes.
+
+`null` therefore also covers what cannot be seen: a private repository without
+that token, a push to another branch that the task named, or a session started
+before this existed. With only **Metadata: read** a private push is seen
+through the repository's events, which GitHub can publish minutes to hours
+late; adding **Contents: read** to the token shows it at once.
 
 ## Installing
 
@@ -91,8 +107,9 @@ Git directory with a credential-free origin; no source is cloned here.
 - `SESSIONS_GITHUB_TOKEN` is an optional secret: a fine-grained GitHub token with
   only **Metadata: read**, limited to the repositories sessions may use. With it,
   a start may name a private repository's default branch without a saved
-  environment. It is sent only to `api.github.com`, only after the public lookup
-  failed, and is never passed to Codex or git, stored, logged or returned. It
+  environment, and `get_session` can see that a session pushed its branch there
+  (at once with **Contents: read** too, which is optional). It is sent only to
+  `api.github.com`, only after the public lookup failed, and is never passed to Codex or git, stored, logged or returned. It
   gives Codex Cloud no access: that is the workspace's own GitHub connection.
   Without it, leave the branch out to start on a private repository's default.
 - `SESSIONS_PUBLIC_URL` is optional: the address on the A2A agent card.
@@ -172,11 +189,15 @@ nothing is submitted. `/openapi.json` and `/auth/status` remain for older setups
 
 ## Limitations
 
-No prompt answering, side questions, archive, rename, compact, commands,
+No prompt answering, side questions, archive, compact, commands,
 models or token usage: Codex Cloud's CLI offers none of them, so the tools are not
 served and the A2A methods answer method-not-found. Environments cannot be
 read or changed. Sessions and events are only what this service observed
 while the CLI was attached.
+
+A rename changes only the title kept here, the one `start_session` set. Codex
+Cloud itself can rename a thread, but in CLI 0.180.0 only the interactive UI
+sends that: `exec` has no option for it, and `app-server` refuses `--cloud`.
 
 ### Environment provisioning design
 

@@ -15,9 +15,11 @@ import {CodexSignIn} from "../src/signin.mjs";
 const environments=[{id:"saved_test",repo:"owner/repo",branch:"main"}];
 const URI="urn:kaperkunde:a2a:coding-sessions:v1";
 const thread="11111111-2222-4333-8444-555555555555";
+const ownName=spec=>/`(codex\/[0-9a-f-]{36})`/.exec(spec.prompt)?.[1];
 /** A Cloud turn that ends as `next` says: a reply, a failure, or nothing yet. */
 class Fake{
- signedIn=true;next="reply";calls=[];
+ signedIn=true;next="reply";calls=[];remote=new Set();
+ async hasBranch(_repo,branch){return this.remote.has(branch);}
  async planUsage(){return planFixture();}
  async auth(){if(!this.signedIn)throw new CliFailure("auth","signed out");}
  async run(spec,emit){
@@ -56,9 +58,9 @@ test("/mcp needs the bearer and serves only what Codex has, reads apart from wri
   assert.deepEqual(tools.map(t=>[t.name,t.annotations.readOnlyHint]),[
    ["provider_info",true],["list_sessions",true],["get_session",true],["session_status",true],
    ["start_session",false],["send_message",false],["interrupt_session",false],
-   ["list_environments",true],["plan_usage",true],["login_status",true],["login_start",false],["login_finish",false],["setup_status",true],
+   ["list_environments",true],["plan_usage",true],["rename_session",false],["login_status",true],["login_start",false],["login_finish",false],["setup_status",true],
   ]);
-  assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","usage.plan","signin"]);
+  assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","usage.plan","rename","signin"]);
   const usage=await m.ok("plan_usage");assert.equal(usage.five_hour.used_percent,12);assert.equal(usage.weekly[0].key,"seven_day");assert.equal(usage.extra_usage.enabled,false);
   assert.deepEqual((await m.ok("list_environments")).environments,[{id:"saved_test",name:"owner/repo@main",kind:"codex_cloud"},{id:"codex_default",name:"Default Cloud project (repository default branch)",kind:"codex_cloud"}]);
  }finally{await m.close();}
@@ -161,6 +163,33 @@ test("MCP denies unverified or exhausted allowance before Cloud start and follow
   cli.planUsage=async()=>planFixture();await m.ok("send_message",{session_id,message:"fresh explicit request"});assert.equal(cli.calls.length,2);assert.equal(cli.calls[1].threadId,thread);
  }finally{await m.close();}
 });
+test("get_session gives the branch a session pushed, never the one it started from",async()=>{
+ const cli=new Fake(),m=await connected(cli);
+ const start=task=>m.ok("start_session",{repo:"owner/repo",branch:"main",task});
+ const branch=async({session_id})=>(await m.ok("get_session",{session_id})).session.branch;
+ const idle=async({session_id})=>{while((await m.ok("session_status",{session_id})).state==="working");};
+ // Two turns that run at once: the task says which one pushes.
+ let release;const gate=new Promise(r=>{release=r;});let threads=0;
+ cli.run=async(spec,emit)=>{
+  cli.calls.push(spec);emit({type:"thread.started",thread_id:spec.threadId??thread.slice(0,-1)+ ++threads});
+  await gate;
+  if(spec.prompt.startsWith("push"))cli.remote.add(ownName(spec));
+  emit({type:"item.completed",item:{type:"agent_message",id:"a",text:"Done"}});emit({type:"turn.completed"});
+ };
+ try{
+  const [pushes,reads]=await Promise.all([start("push"),start("read")]);
+  assert.deepEqual([await branch(pushes),await branch(reads)],[null,null]);
+  release();await idle(pushes);await idle(reads);
+  assert.deepEqual(cli.calls.map(ownName).sort(),[pushes,reads].map(s=>"codex/"+s.session_id).sort());
+  assert.deepEqual([await branch(pushes),await branch(reads)],["codex/"+pushes.session_id,null]);
+  // A follow-up goes as it is, and what it pushes is seen too.
+  await m.ok("send_message",{session_id:reads.session_id,message:"now push"});await idle(reads);
+  assert.equal(cli.calls.at(-1).prompt,"now push");
+  cli.remote.add("codex/"+reads.session_id);
+  assert.equal(await branch(reads),"codex/"+reads.session_id);
+ }finally{await m.close();}
+});
+
 test("interrupt is never acknowledged, and a busy session takes no message",async()=>{
  const cli=new Fake();cli.next="hang";const m=await connected(cli);
  try{
@@ -170,6 +199,25 @@ test("interrupt is never acknowledged, and a busy session takes no message",asyn
   assert.equal(status.state,"working");assert.match(status.pending_note,/cannot cancel/);
   assert.equal(m.code(await m.call("send_message",{session_id,message:"stop",interrupt_first:true})),"refused");
   assert.equal(cli.calls.length,1);
+ }finally{await m.close();}
+});
+
+test("a rename sets the title both doors show, also mid-turn, and says Codex cloud keeps its own",async()=>{
+ const cli=new Fake();cli.next="hang";const m=await connected(cli);
+ const rpc=async(method,params)=>(await fetch(new URL("/a2a",m.url),{method:"POST",headers:{authorization:"Bearer test-token"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})})).json();
+ try{
+  const {session_id}=await m.ok("start_session",{repo:"owner/repo",task:"long",title:"First"});
+  // By the Cloud thread's id too: the one a session may know itself by.
+  assert.deepEqual(await m.ok("rename_session",{session_id:thread,title:" Second "}),{title:"Second"});
+  assert.equal((await m.ok("list_sessions")).sessions[0].title,"Second");
+  assert.equal((await rpc("sessions/get",{sessionId:session_id})).result.session.title,"Second");
+  assert.deepEqual((await rpc("sessions/rename",{sessionId:session_id,title:" Third "})).result,{title:"Third"});
+  assert.equal((await m.ok("get_session",{session_id})).session.title,"Third");
+  for(const title of ["","  ","two\nlines","x".repeat(201),undefined])assert.equal((await rpc("sessions/rename",{sessionId:session_id,title})).error.code,-32602);
+  assert.equal(m.code(await m.call("rename_session",{session_id:session_id.replace(/.$/,c=>c==="0"?"1":"0"),title:"x"})),"not_found");
+  assert.equal((await m.ok("get_session",{session_id})).session.title,"Third");
+  assert.equal(cli.calls.length,1);
+  assert.match((await m.client.listTools()).tools.find(t=>t.name==="rename_session").description,/own page keeps its name/);
  }finally{await m.close();}
 });
 

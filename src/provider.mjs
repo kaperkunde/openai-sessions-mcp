@@ -4,7 +4,7 @@
 import {randomUUID,createHash} from "node:crypto";
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from "node:fs";
 import {dirname} from "node:path";
-import {clean,MAX_ITEM_CHARS,MAX_MESSAGE_CHARS,Refusal,NotFound} from "@kaperkunde/agent-sessions";
+import {clean,isTitle,MAX_ITEM_CHARS,MAX_MESSAGE_CHARS,Refusal,NotFound} from "@kaperkunde/agent-sessions";
 import pkg from "../package.json" with {type:"json"};
 import {CliFailure,THREAD_ID,CLOUD_ENV_ID,PROJECT_REPO} from "./cli.mjs";
 import {requireIncludedUsage,UsageUnavailable} from "./usage.mjs";
@@ -33,6 +33,13 @@ const UNVERIFIED={
  denied:"it is not public on GitHub, and this service's GitHub token was refused, or has no access to a repository of that name.",
  unavailable:"GitHub did not answer the lookup. Try again later.",
 };
+/**
+ * The branch a session is told to push to. Named after its id, so that sessions
+ * never share one, and one that GitHub shows was pushed by this session.
+ */
+export const ownBranch=s=>"codex/"+s.id;
+// The CLI has no option for the branch, and Cloud checkouts all start on "work".
+const branchNote=s=>"\n\n---\nFrom the service that started this session: `"+ownBranch(s)+"` is this session's own branch, and no other session uses it. Create it before your first commit (git switch -c "+ownBranch(s)+") and push your work there, in this and every later turn, also where the task speaks of the session's own branch or of a new one. Never push to `work`: other sessions start on that name too. Push elsewhere only where the task names the exact branch to push to. If the task needs no change, push nothing.";
 const nativeEnv=e=>e.project?undefined:e.nativeId??e.id;
 const REPO=/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const keys=(obj,allowed,label)=>{if(obj===undefined)return; if(!obj||typeof obj!=="object"||Array.isArray(obj))throw bad(label+" must be an object"); for(const k of Object.keys(obj))if(!allowed.includes(k))throw bad("Unknown "+label+" field: "+k);};
@@ -79,7 +86,7 @@ export class Provider{
   for(const t of Object.values(this.d.tasks))if(running.has(t.status.state)){status(t,S.INPUT_REQUIRED,"Provider restarted while Cloud work may have been submitted. Inspect the native Cloud thread; no retry will be attempted.");t.wait="uncertain";}
   this.store.save();
  }
- card(url,bearer=true){return {name:this.name,description:"Plan-backed managed Codex Cloud; provider-tracked sessions only",version:VERSION,supportedInterfaces:[{url,protocolBinding:"JSONRPC",protocolVersion:"1.0"}],capabilities:{streaming:true,pushNotifications:false,extendedAgentCard:false,extensions:[{uri:URI,description:"Coding sessions (saved environments or default GitHub project; no native approval answering)",required:false,params:{methods:["sessions/list","sessions/get","sessions/status","sessions/interrupt","environments/list","usage/plan"],capabilities:["environments","usage.plan","signin"]}}]},...(bearer?{securitySchemes:{bearer:{httpAuthSecurityScheme:{scheme:"Bearer"}}},securityRequirements:[{schemes:{bearer:{list:[]}}}]}:{}),defaultInputModes:["text/plain"],defaultOutputModes:["text/plain"],skills:[{id:"coding-session",name:"Coding session",description:"Start and resume an authorized managed Codex Cloud session",tags:["coding","github","codex-cloud"]}]};}
+ card(url,bearer=true){return {name:this.name,description:"Plan-backed managed Codex Cloud; provider-tracked sessions only",version:VERSION,supportedInterfaces:[{url,protocolBinding:"JSONRPC",protocolVersion:"1.0"}],capabilities:{streaming:true,pushNotifications:false,extendedAgentCard:false,extensions:[{uri:URI,description:"Coding sessions (saved environments or default GitHub project; no native approval answering)",required:false,params:{methods:["sessions/list","sessions/get","sessions/status","sessions/interrupt","sessions/rename","environments/list","usage/plan"],capabilities:["environments","usage.plan","rename","signin"]}}]},...(bearer?{securitySchemes:{bearer:{httpAuthSecurityScheme:{scheme:"Bearer"}}},securityRequirements:[{schemes:{bearer:{list:[]}}}]}:{}),defaultInputModes:["text/plain"],defaultOutputModes:["text/plain"],skills:[{id:"coding-session",name:"Coding session",description:"Start and resume an authorized managed Codex Cloud session",tags:["coding","github","codex-cloud"]}]};}
 
  /* Sessions and their views, in the protocol's words (snake_case, null for unknown). */
  /** By its own id or the Cloud thread's. */
@@ -102,7 +109,16 @@ export class Provider{
  listed(s){return {...this.basics(s),launch_id:null};}
  detail(s){
   const state=this.state(s);
-  return {...this.basics(s),worker_status:state==="working"?"running":state==="waiting"?"idle":state.startsWith("needs_")?"requires_action":null,connection_status:null,environment_id:s.environmentId??null,environment_kind:"codex_cloud",created_at:s.createdAt??null,branch:s.branch??null,model:null,summary:null,summary_as_of:null,url:CODEX_URL,native_id:s.threadId??null,limited:null,usage:null};
+  return {...this.basics(s),worker_status:state==="working"?"running":state==="waiting"?"idle":state.startsWith("needs_")?"requires_action":null,connection_status:null,environment_id:s.environmentId??null,environment_kind:"codex_cloud",created_at:s.createdAt??null,branch:s.pushedBranch??null,model:null,summary:null,summary_as_of:null,url:CODEX_URL,native_id:s.threadId??null,limited:null,usage:null};
+ }
+ /**
+  * Looks once whether the session's branch is on GitHub, unless that is known or
+  * a turn still runs. Codex's event stream does not tell: Cloud's commands are
+  * left out of it.
+  */
+ async checkPushed(s){
+  if(s.pushedBranch||!s.repo||this.locks.has(s.id))return;
+  if(await this.cli.hasBranch?.(s.repo,ownBranch(s))){s.pushedBranch=ownBranch(s);this.store.save();}
  }
  /** Newest first, up to limit. */
  newest(limit){return Object.values(this.d.sessions).reverse().sort((a,b)=>String(b.updatedAt??"").localeCompare(String(a.updatedAt??""))).slice(0,limit);}
@@ -186,7 +202,7 @@ export class Provider{
    await this.cli.auth();
    await requireIncludedUsage(this.cli);
    accepted=true;status(t,S.WORKING);this.store.save();
-   await this.cli.run({environmentId:s.projectRepo?undefined:s.nativeEnvironmentId??s.environmentId,projectRepo:s.projectRepo,threadId:s.threadId,prompt:t.request.text},event=>{this.absorb(s,t,event,turn);first();});
+   await this.cli.run({environmentId:s.projectRepo?undefined:s.nativeEnvironmentId??s.environmentId,projectRepo:s.projectRepo,threadId:s.threadId,prompt:t.request.text+(s.threadId?"":branchNote(s))},event=>{this.absorb(s,t,event,turn);first();});
    if(!turn.completed||turn.failed||!s.threadId||!turn.replies.size)throw new CliFailure("uncertain","Cloud completion could not be confirmed with a final reply. Inspect native Cloud before retrying.",true);
    this.complete(s,t,[...turn.replies.values()].at(-1));
   }catch(e){
@@ -246,13 +262,18 @@ export class Provider{
    case "GetTask":return this.view(this.task(p.id),p.historyLength===undefined?undefined:positive(p.historyLength,100,10000));
    case "ListTasks":{let ts=Object.values(this.d.tasks).filter(t=>(!p.contextId||t.contextId===p.contextId)&&(!p.status||t.status.state===p.status)&&(!p.statusTimestampAfter||t.status.timestamp>p.statusTimestampAfter));ts.sort((a,b)=>a.id.localeCompare(b.id));const start=Number(p.pageToken??0);if(!Number.isSafeInteger(start)||start<0)throw bad("Invalid page token");const count=positive(p.pageSize,50);return {tasks:ts.slice(start,start+count).map(t=>{const x=this.view(t,p.historyLength);if(p.includeArtifacts===false)delete x.artifacts;return x;}),nextPageToken:start+count<ts.length?String(start+count):"",totalSize:ts.length};}
    case "sessions/list":return camel({sessions:this.newest(positive(p.limit,20)).map(s=>this.listed(s)),note:LIST_NOTE});
-   case "sessions/get":{const s=this.session(p.sessionId);return camel({session:{...this.detail(s),...pending(s)}});}
+   case "sessions/get":{const s=this.session(p.sessionId);await this.checkPushed(s);return camel({session:{...this.detail(s),...pending(s)}});}
    case "sessions/status":{
     const s=this.session(p.sessionId),t=this.d.tasks[s.lastTask];
     const r=this.read(s,{events:positive(p.events,30),messages:positive(p.messages,3,10),...(p.cursor===undefined?{}:{cursor:String(p.cursor)})});
     return {...camel({session:this.basics(s),state:this.state(s),recent:r.recent,next_cursor:r.nextCursor,messages:r.messages,messages_note:null,last_text_at:r.messages[0]?.at??null,last_event_at:r.lastEventAt,...pending(s)}),_meta:{[CODEX_META]:{freshness:"last_observed",taskState:t?.status.state??null,status:t?.status??null}}};
    }
    case "sessions/interrupt":return {sent:true,acknowledged:this.interrupt(this.session(p.sessionId))};
+   case "sessions/rename":{
+    const s=this.session(p.sessionId);
+    if(typeof p.title!=="string"||p.title.length>200||!isTitle(p.title))throw bad("title must be one line of 1-200 visible characters");
+    const title=p.title.trim();this.rename(s,title);return {title};
+   }
    case "environments/list":{const limit=positive(p.limit,50);return {environments:this.environmentList(limit),_meta:{[CODEX_META]:{bindings:this.environments.slice(0,limit).map(e=>({id:e.id,repo:e.repo,branch:e.branch}))}}};}
    case "environments/get":case "environments/create":case "environments/update":case "environments/requirements":throw no("Managed Cloud CLI does not expose a documented environment management operation; configure and verify the saved environment in native Codex Cloud");
    case "usage/get":case "usage/plan":{try{return camel(await this.cli.planUsage());}catch{throw new RpcError(-32000,"Cannot verify included ChatGPT plan usage; no usable allowance is reported.");}}
@@ -260,6 +281,8 @@ export class Provider{
    default:throw no("Method not supported");
   }
  }
+ /** The title kept here, as a start's is: the CLI cannot name a Cloud thread. */
+ rename(s,title){s.title=title;this.store.save();}
  /** The CLI cannot cancel a Cloud turn: never acknowledged; the session's note says so. */
  interrupt(s){if(this.locks.has(s.id)){s.interruptAsked=true;this.store.save();}return false;}
 }

@@ -31,7 +31,7 @@ export const setupTool=provider=>defineTool({
   state:z.enum(["ready","setup_required","limited","unavailable"]).describe("setup_required: the owner has to sign in. limited: signed in, but the account's included allowance does not admit a turn. unavailable: it cannot be told now."),
   allowance:z.enum(["included","exhausted","unverified"]).nullable().describe("The account's included allowance; null while it is not known to be signed in."),
   saved_environments:z.number().describe("How many saved Codex cloud environments are configured. None is needed: the default project is used then."),
-  private_branch_lookup:z.boolean().describe("Whether a GitHub token is set for confirming a private repository's default branch when a start names it. Not needed when the branch is left out."),
+  private_branch_lookup:z.boolean().describe("Whether a GitHub token is set for confirming a private repository's default branch when a start names it, and for seeing the branch a session pushed there. Not needed to start with the branch left out."),
   next:z.string().describe("What to do now, in one line for the owner."),
  }),
  annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true},
