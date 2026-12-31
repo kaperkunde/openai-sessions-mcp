@@ -230,7 +230,7 @@ common cross-provider environment management extension.
 ## Identity, retry and state
 
 The local UUID is the session/context ID; the official Cloud UUID is
-returned as metadata[extension].start.threadId. Each task is one turn:
+returned as metadata[extension].start.nativeId. Each task is one turn:
 sessionId:seq-of-previous-turn-end (first sequence zero). The store
 writes the context, task, exact request hash and observed user/assistant/result
 events before/while running. Repeated identical messages do not submit
@@ -244,8 +244,10 @@ failure can be retried after sign-in; an ambiguous start cannot. Native
 input-required and uncertain turns remain locked to further automatic
 work; inspect and resolve the native thread manually. A later adapter should
 offer documented read/reconcile to resume these safely; this one cannot.
-There is no pretend native history enumeration or invented native URL:
-the generic Codex Cloud address and exact thread ID are given separately.
+Session URLs use the Codex thread link format `codex://threads/<UUID>`.
+Opening a link requires a compatible client with access to that Cloud thread.
+If submission is still pending, the URL is null. Use `get_session` to
+retrieve it once the thread ID is available.
 
 ## Verification
 

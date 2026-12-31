@@ -62,6 +62,7 @@ test("a start takes what Kaido sends; it, a follow-up and the views share the st
  const cli=new Fake(),m=await connected(cli);
  try{
   const started=await m.ok("start_session",{repo:"owner/repo",task:"hello",connectors:false,extra_repos:[]});
+  assert.equal(started.url,`codex://threads/${thread}`);
   assert.deepEqual([started.repos,started.connectors,started.launch_id,started.routine_id],[["owner/repo"],[],null,null]);
   const session_id=started.session_id;
   await m.ok("send_message",{session_id,message:"again"});
@@ -71,6 +72,7 @@ test("a start takes what Kaido sends; it, a follow-up and the views share the st
   const older=await m.ok("session_status",{session_id,events:2});
   assert.equal((await m.ok("session_status",{session_id,events:2,cursor:older.next_cursor})).recent[0].seq,older.recent[1].seq-1);
   const {session}=await m.ok("get_session",{session_id});
+  assert.equal(session.url,started.url);
   assert.deepEqual([session.native_id,session.environment_kind,session.usage],[thread,"codex_cloud",null]);
   for(const asked of [{connectors:true},{extra_repos:["owner/other"]}])
    assert.equal((await m.call("start_session",{repo:"owner/repo",task:"x",...asked})).isError,true);
@@ -155,6 +157,7 @@ test("a slow submission answers with a note instead of blocking",async()=>{
  const cli={async auth(){},async planUsage(){return planFixture();},run:()=>new Promise(()=>{})};
  const backend=codexBackend(new Provider({cli,environments}),{startWaitMs:10});
  const started=await backend.start({repos:[{repo:"owner/repo",branch:"main"}],task:"t",title:"t"});
+ assert.equal(started.url,null);
  assert.match(started.note,/do not send it again/);
 });
 
