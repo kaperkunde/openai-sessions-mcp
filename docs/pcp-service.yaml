@@ -3,7 +3,7 @@
 pcp_format: 6
 version: 1
 name: Codex cloud sessions
-description: "Coding sessions on OpenAI's Codex cloud, on your own ChatGPT login: start one in a saved environment, list the ones it started, read what one said, send a follow-up. As an MCP server with 11 tools: 6 read, 5 write. Codex cloud's CLI cannot cancel a turn or answer its prompts. You sign in on PCP's sign-in page: after signing in, your browser shows a localhost page that does not load; copy its whole address and paste it as the code."
+description: "Coding sessions on OpenAI's Codex cloud, on your own ChatGPT login: start one in a saved environment, list the ones it started, read what one said, send a follow-up, rename one in this service's list. As an MCP server with 13 tools: 7 read, 6 write. Codex cloud's CLI cannot cancel a turn or answer its prompts. You sign in on PCP's sign-in page: after signing in, your browser shows a localhost page that does not load; copy its whole address and paste it as the code."
 image: ghcr.io/kaperkunde/openai-sessions-mcp@sha256:0000000000000000000000000000000000000000000000000000000000000000
 source: ghcr.io/kaperkunde/openai-sessions-mcp:latest
 ports:

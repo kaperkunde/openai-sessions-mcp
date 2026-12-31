@@ -56,9 +56,9 @@ test("/mcp needs the bearer and serves only what Codex has, reads apart from wri
   assert.deepEqual(tools.map(t=>[t.name,t.annotations.readOnlyHint]),[
    ["provider_info",true],["list_sessions",true],["get_session",true],["session_status",true],
    ["start_session",false],["send_message",false],["interrupt_session",false],
-   ["list_environments",true],["plan_usage",true],["login_status",true],["login_start",false],["login_finish",false],
+   ["list_environments",true],["plan_usage",true],["rename_session",false],["login_status",true],["login_start",false],["login_finish",false],
   ]);
-  assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","usage.plan","signin"]);
+  assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","usage.plan","rename","signin"]);
   const usage=await m.ok("plan_usage");assert.equal(usage.five_hour.used_percent,12);assert.equal(usage.weekly[0].key,"seven_day");assert.equal(usage.extra_usage.enabled,false);
   assert.deepEqual((await m.ok("list_environments")).environments,[{id:"saved_test",name:"owner/repo@main",kind:"codex_cloud"},{id:"codex_default",name:"Default Cloud project (repository default branch)",kind:"codex_cloud"}]);
  }finally{await m.close();}
@@ -152,6 +152,25 @@ test("interrupt is never acknowledged, and a busy session takes no message",asyn
   assert.equal(status.state,"working");assert.match(status.pending_note,/cannot cancel/);
   assert.equal(m.code(await m.call("send_message",{session_id,message:"stop",interrupt_first:true})),"refused");
   assert.equal(cli.calls.length,1);
+ }finally{await m.close();}
+});
+
+test("a rename sets the title both doors show, also mid-turn, and says Codex cloud keeps its own",async()=>{
+ const cli=new Fake();cli.next="hang";const m=await connected(cli);
+ const rpc=async(method,params)=>(await fetch(new URL("/a2a",m.url),{method:"POST",headers:{authorization:"Bearer test-token"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})})).json();
+ try{
+  const {session_id}=await m.ok("start_session",{repo:"owner/repo",task:"long",title:"First"});
+  // By the Cloud thread's id too: the one a session may know itself by.
+  assert.deepEqual(await m.ok("rename_session",{session_id:thread,title:" Second "}),{title:"Second"});
+  assert.equal((await m.ok("list_sessions")).sessions[0].title,"Second");
+  assert.equal((await rpc("sessions/get",{sessionId:session_id})).result.session.title,"Second");
+  assert.deepEqual((await rpc("sessions/rename",{sessionId:session_id,title:" Third "})).result,{title:"Third"});
+  assert.equal((await m.ok("get_session",{session_id})).session.title,"Third");
+  for(const title of ["","  ","two\nlines","x".repeat(201),undefined])assert.equal((await rpc("sessions/rename",{sessionId:session_id,title})).error.code,-32602);
+  assert.equal(m.code(await m.call("rename_session",{session_id:session_id.replace(/.$/,c=>c==="0"?"1":"0"),title:"x"})),"not_found");
+  assert.equal((await m.ok("get_session",{session_id})).session.title,"Third");
+  assert.equal(cli.calls.length,1);
+  assert.match((await m.client.listTools()).tools.find(t=>t.name==="rename_session").description,/own page keeps its name/);
  }finally{await m.close();}
 });
 
