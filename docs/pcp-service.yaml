@@ -6,7 +6,7 @@
 pcp_format: 6
 version: 1
 name: Codex cloud sessions
-description: "Coding sessions on OpenAI's Codex cloud, on your own ChatGPT login: start one on a GitHub repository, list the ones it started, read what one said, send a follow-up, rename one in this service's list. Your one step after the launch is to sign in on PCP's sign-in page: your browser ends on a page at 127.0.0.1 that does not load, as expected; copy its whole address and paste it as the code. Runs only on your plan's included allowance, never on paid credits or an API key. Codex cloud's CLI cannot cancel a turn or answer its prompts, and Codex needs its own access to the repository, from ChatGPT's GitHub connection."
+description: "Coding sessions on OpenAI's Codex cloud, on your own ChatGPT login: start one on a GitHub repository or without one, list the ones it started, read what one said, send a follow-up, rename one in this service's list. Your one step after the launch is to sign in on PCP's sign-in page: your browser ends on a page at 127.0.0.1 that does not load, as expected; copy its whole address and paste it as the code. Runs only on your plan's included allowance, never on paid credits or an API key. Codex cloud's CLI cannot cancel a turn or answer its prompts, and Codex needs its own access to the repository, from ChatGPT's GitHub connection."
 image: ghcr.io/kaperkunde/openai-sessions-mcp@sha256:5efce5ea253c3ed17e63dce5d1a1ba99c464f52e8422e5639a35c57fbc1fc404
 source: ghcr.io/kaperkunde/openai-sessions-mcp:latest
 ports:

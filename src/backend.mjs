@@ -4,7 +4,7 @@
 // the title kept here: only Codex's interactive UI can rename the Cloud thread.
 import {randomUUID} from "node:crypto";
 import {BackendFailure,markStarted,Refusal,SignedOut} from "@kaperkunde/agent-sessions";
-import {sessionUrl,DEFAULT_NOTE,LIST_NOTE,S,VERSION} from "./provider.mjs";
+import {sessionUrl,DEFAULT_NOTE,NO_REPO_NOTE,LIST_NOTE,S,VERSION} from "./provider.mjs";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** startWaitMs: how long a start or send waits for Cloud's first word. */
@@ -35,7 +35,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   // Shared protocol >= next release must preserve branch omission.
   providerDefaultBranch:true,
   notes:{
-   start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. A named branch may use the default project only when GitHub confirms, immediately before launch, that it is the repository's default (a private repository needs the service's own read-only GitHub token for that; otherwise leave the branch out to start on the default); this is not a native pinned branch. No local repository is cloned. Each session is told to push to a branch of its own; get_session gives it as branch once GitHub shows it with changes, and null while nothing is known to be pushed; its pending_note says when that could not be checked, which does not mean that nothing was pushed.",
+   start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. A named branch may use the default project only when GitHub confirms, immediately before launch, that it is the repository's default (a private repository needs the service's own read-only GitHub token for that; otherwise leave the branch out to start on the default); this is not a native pinned branch. No local repository is cloned. With repo left out, it runs in the default Cloud environment without a repository; leave branch and any saved environment out too. Each session on a repository is told to push to a branch of its own; get_session gives it as branch once GitHub shows it with changes, and null while nothing is known to be pushed; its pending_note says when that could not be checked, which does not mean that nothing was pushed.",
    send_message:"Codex cloud takes a message only once the previous turn is confirmed complete.",
    interrupt_session:"Codex cloud cannot cancel a turn: it answers acknowledged: false and the turn goes on; stop it in Codex cloud.",
    rename_session:"It is the title this service keeps, also while a turn runs: Codex cloud's CLI cannot rename a thread from here, so Codex cloud's own page keeps its name for it.",
@@ -62,8 +62,8 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   },
   async interrupt(id){return provider.interrupt(provider.session(id));},
   async start(spec){
-   const [{repo,branch}]=spec.repos;
-   const env=await provider.resolveEnv({repo,branch,environmentId:spec.environmentId});
+   const [target]=spec.repos;
+   const env=target?await provider.resolveEnv({...target,environmentId:spec.environmentId}):provider.noRepoEnv(spec.environmentId);
    await signedIn();
    const s=provider.create(env,spec.title),t=provider.newTask(s,spec.task,randomUUID());
    let note;
@@ -73,7 +73,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
     if(t.wait==="auth"||t.status.state===S.FAILED)throw e;
     throw markStarted(e,s.id);
    }
-   return {sessionId:s.id,url:sessionUrl(s.threadId),title:s.title,environmentId:env.id,launchId:null,repos:[env.repo],connectors:[],listed:true,note:[note,env.projectDefaultVerified?DEFAULT_NOTE:null].filter(Boolean).join(" ")||null};
+   return {sessionId:s.id,url:sessionUrl(s.threadId),title:s.title,environmentId:env.id,launchId:null,repos:target?[env.repo]:[],connectors:[],listed:true,note:[note,target?null:NO_REPO_NOTE,env.projectDefaultVerified?DEFAULT_NOTE:null].filter(Boolean).join(" ")||null};
   },
   titles:{async set(id,title){provider.rename(provider.session(id),title);}},
   environments:{async list(limit){return provider.environmentList(limit);}},

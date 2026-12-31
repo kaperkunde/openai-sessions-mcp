@@ -23,7 +23,7 @@ Both are behind the same bearer token and share one session store.
 | `plan_usage` | read | Included ChatGPT quota windows (5-hour and weekly), when verified from official account rate-limit RPC; no paid credit fallback |
 | `list_environments` | read | Saved environment bindings plus the default GitHub project option |
 | `login_status` | read | Whether the CLI's ChatGPT login is there |
-| `start_session` | write | One repository, saved environment or default Cloud project; `connectors` only `false` |
+| `start_session` | write | One repository, saved environment or default Cloud project, or [no repository](#repositories-and-branches); `connectors` only `false` |
 | `send_message` | write | Only once the previous turn is confirmed complete |
 | `interrupt_session` | write | Always `acknowledged: false`: Codex Cloud cannot cancel |
 | `rename_session` | write | The title this service keeps and lists; the thread's name in Codex Cloud stays |
@@ -85,7 +85,7 @@ is all it needs. Then:
 2. ChatGPT sends the browser to `http://127.0.0.1:1455/auth/callback…`, which
    does not load, because the CLI waits for it inside the container. Copy that
    whole address and paste it on PCP's page. The service hands it to the CLI.
-3. `setup_status` says `ready`. Start a session on a repository.
+3. `setup_status` says `ready`. Start a session, on a repository or without one.
 
 A wrong paste can be corrected while the sign-in waits (10 minutes). One that
 ChatGPT refused or that ran out is started again on the same page. Signing in
@@ -112,6 +112,11 @@ either.
   default. For a private repository that needs `SESSIONS_GITHUB_TOKEN`.
 - **Another branch**: needs a saved Codex cloud environment bound to it, listed
   in `SESSIONS_ENVIRONMENTS_JSON`.
+- **No repository** (`start_session` with `repo` left out): Codex starts in its
+  default Cloud environment with nothing checked out. `branch` and a saved
+  environment belong to a repository, so they are refused. The session is told
+  of no branch, and gets no repository later: start another for that. Over A2A,
+  a start without `repo` still asks which one.
 
 A branch that was asked for is never swapped for another: what cannot be
 confirmed is refused with its reason. The default project cannot be pinned to a
