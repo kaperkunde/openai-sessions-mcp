@@ -1,7 +1,7 @@
 // A new install as PCP does it: its service definition read the way PCP reads
 // it, and the packaged entrypoint started with what that definition gives it.
 import assert from "node:assert/strict";
-import {spawn} from "node:child_process";
+import {spawn,spawnSync} from "node:child_process";
 import {once} from "node:events";
 import {createServer} from "node:net";
 import {chmod,copyFile,mkdir,mkdtemp,readFile,readdir,rm,writeFile} from "node:fs/promises";
@@ -35,6 +35,13 @@ test("PCP can take the service definition, and it fits what is served",async()=>
  for(const field of [start.url,start.expires])assert.ok(tool(start.tool).outputSchema.properties[field]);
  assert.deepEqual(tool(finish.tool).inputSchema.required,[finish.argument]);
  await client.close();
+});
+
+test("a release's definition is this one with the released image pinned, and nothing but a digest is taken",()=>{
+ const make=image=>spawnSync(fileURLToPath(new URL("../scripts/pcp-definition.sh",import.meta.url)),[image],{encoding:"utf8"});
+ const image="ghcr.io/kaperkunde/openai-sessions-mcp@sha256:"+"a1".repeat(32),made=make(image);
+ assert.equal(made.status,0,made.stderr);assert.deepEqual(parse(made.stdout),{...definition,image});
+ for(const bad of ["","ghcr.io/kaperkunde/openai-sessions-mcp:latest",image.slice(0,-1),image+"\nsource: other"])assert.notEqual(make(bad).status,0,bad);
 });
 
 /** The entrypoint on a data folder, with only what PCP hands it. close() answers its log. */

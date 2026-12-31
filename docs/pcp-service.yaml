@@ -1,11 +1,13 @@
 # PCP's service definition for this server (PCP launches it on your SSH server).
-# image: a published build, by the digest its publish job prints; PCP offers newer
-# ones from source. test/install.test.mjs holds this file to PCP's limits.
+# To install, take the copy that each release publishes with its own image pinned:
+#   docker run --rm ghcr.io/kaperkunde/openai-sessions-mcp:pcp-service
+# This file is what that copy is made from (scripts/release.sh); image here is
+# only an earlier published build. test/install.test.mjs holds it to PCP's limits.
 pcp_format: 6
 version: 1
 name: Codex cloud sessions
 description: "Coding sessions on OpenAI's Codex cloud, on your own ChatGPT login: start one on a GitHub repository, list the ones it started, read what one said, send a follow-up, rename one in this service's list. Your one step after the launch is to sign in on PCP's sign-in page: your browser ends on a page at 127.0.0.1 that does not load, as expected; copy its whole address and paste it as the code. Runs only on your plan's included allowance, never on paid credits or an API key. Codex cloud's CLI cannot cancel a turn or answer its prompts, and Codex needs its own access to the repository, from ChatGPT's GitHub connection."
-image: ghcr.io/kaperkunde/openai-sessions-mcp@sha256:6843831fb1ecae046e9d595407aa1d29e9b7ca8053cbc4ec241735c9c1f611cc
+image: ghcr.io/kaperkunde/openai-sessions-mcp@sha256:5efce5ea253c3ed17e63dce5d1a1ba99c464f52e8422e5639a35c57fbc1fc404
 source: ghcr.io/kaperkunde/openai-sessions-mcp:latest
 ports:
   - container: 8080
