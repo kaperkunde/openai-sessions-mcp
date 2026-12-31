@@ -12,7 +12,7 @@ export const URI="urn:kaperkunde:a2a:coding-sessions:v1";
 export const VERSION=pkg.version;
 /** Where this provider's own fields go in _meta: not part of the protocol. */
 export const CODEX_META="gg.pcp/codex";
-export const CODEX_URL="https://chatgpt.com/codex";
+export const threadUrl=id=>THREAD_ID.test(id)?`codex://threads/${id}`:null;
 export const S=Object.fromEntries(["SUBMITTED","WORKING","COMPLETED","FAILED","INPUT_REQUIRED","AUTH_REQUIRED","CANCELED"].map(k=>[k,"TASK_STATE_"+k]));
 const terminal=new Set([S.COMPLETED,S.FAILED,S.CANCELED]);
 const running=new Set([S.SUBMITTED,S.WORKING]);
@@ -92,7 +92,7 @@ export class Provider{
  listed(s){return {...this.basics(s),launch_id:null};}
  detail(s){
   const state=this.state(s);
-  return {...this.basics(s),worker_status:state==="working"?"running":state==="waiting"?"idle":state.startsWith("needs_")?"requires_action":null,connection_status:null,environment_id:s.environmentId??null,environment_kind:"codex_cloud",created_at:s.createdAt??null,branch:s.branch??null,model:null,summary:null,summary_as_of:null,url:CODEX_URL,native_id:s.threadId??null,limited:null,usage:null};
+  return {...this.basics(s),worker_status:state==="working"?"running":state==="waiting"?"idle":state.startsWith("needs_")?"requires_action":null,connection_status:null,environment_id:s.environmentId??null,environment_kind:"codex_cloud",created_at:s.createdAt??null,branch:s.branch??null,model:null,summary:null,summary_as_of:null,url:threadUrl(s.threadId),native_id:s.threadId??null,limited:null,usage:null};
  }
  /** Newest first, up to limit. */
  newest(limit){return Object.values(this.d.sessions).reverse().sort((a,b)=>String(b.updatedAt??"").localeCompare(String(a.updatedAt??""))).slice(0,limit);}
@@ -139,7 +139,7 @@ export class Provider{
   return null;
  }
  event(s,t,kind,text,outcome){const event={seq:++s.seq,at:now(),kind,...(text!==undefined?{text}:{}),...(outcome!==undefined?{outcome}:{})};t.events.push(event);return event;}
- noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:CODEX_URL,title:s.title,environmentId:s.environmentId,launchId:null,repos:[s.repo],branch:s.branch,connectors:[],listed:true,note:s.projectDefaultVerified?"Public default branch matched before launch; native checkout is not branch-pinned. Verify the checkout in Codex Cloud.":"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
+ noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:threadUrl(s.threadId),title:s.title,environmentId:s.environmentId,launchId:null,repos:[s.repo],branch:s.branch,connectors:[],listed:true,note:s.projectDefaultVerified?"Public default branch matched before launch; native checkout is not branch-pinned. Verify the checkout in Codex Cloud.":"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
  newTask(s,text,messageId){
   const id=s.id+":"+(s.lastEnd??0);const t={id,contextId:s.id,status:{state:S.SUBMITTED,timestamp:now()},history:[{messageId,role:"ROLE_USER",contextId:s.id,taskId:id,parts:[{text}]}],artifacts:[],metadata:{},request:{text},events:[]};
   this.event(s,t,"user",text);this.d.tasks[id]=t;s.lastTask=id;s.updatedAt=now();delete s.interruptAsked;return t;

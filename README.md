@@ -244,8 +244,9 @@ failure can be retried after sign-in; an ambiguous start cannot. Native
 input-required and uncertain turns remain locked to further automatic
 work; inspect and resolve the native thread manually. A later adapter should
 offer documented read/reconcile to resume these safely; this one cannot.
-There is no pretend native history enumeration or invented native URL:
-the generic Codex Cloud address and exact thread ID are given separately.
+Session links use the Codex desktop app scheme `codex://threads/<UUID>`.
+They require a registered Codex app with access to the Cloud thread.
+Until Cloud supplies its thread UUID, the session URL is null.
 
 ## Verification
 
