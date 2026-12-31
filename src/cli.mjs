@@ -42,44 +42,90 @@ export function parsePublicDefaultHead(output){
  return match[1];
 }
 /** git ls-remote on a public GitHub repository, without credentials: its output, or null when it could not be read. */
-async function publicRefs(repo,source,flags,ref,run){
+async function publicRefs(repo,source,flags,refs,run){
  if(typeof repo!=="string"||!PROJECT_REPO.test(repo))return null;
  let dir;
  try{
   dir=mkdtempSync(join(tmpdir(),"codex-public-head-"));
   const env={PATH:source.PATH??"/usr/bin:/bin",HOME:dir,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_COUNT:"0",GIT_TERMINAL_PROMPT:"0",GIT_ASKPASS:"/bin/false",SSH_ASKPASS:"/bin/false"};
   for(const key of ["SSL_CERT_FILE","SSL_CERT_DIR"])if(typeof source[key]==="string")env[key]=source[key];
-  const args=["-c","credential.helper=","-c","http.followRedirects=false","-c","protocol.allow=never","-c","protocol.https.allow=always","ls-remote",...flags,"--","https://github.com/"+repo.toLowerCase(),ref];
+  const args=["-c","credential.helper=","-c","http.followRedirects=false","-c","protocol.allow=never","-c","protocol.https.allow=always","ls-remote",...flags,"--","https://github.com/"+repo.toLowerCase(),...refs];
   return await new Promise(resolve=>run("git",args,{cwd:dir,env,timeout:10000,maxBuffer:16384,encoding:"utf8"},(error,stdout)=>resolve(error?null:stdout)));
  }catch{return null;}finally{if(dir)rmSync(dir,{recursive:true,force:true});}
 }
 export async function publicDefaultBranch(repo,source,run=execFile){
- const out=await publicRefs(repo,source,["--symref"],"HEAD",run);
+ const out=await publicRefs(repo,source,["--symref"],["HEAD"],run);
  return out===null?null:parsePublicDefaultHead(out);
 }
-/** Whether a public repository has the branch; null when it could not be read. */
-export async function publicHasBranch(repo,branch,source,run=execFile){
- const ref="refs/heads/"+branch,out=await publicRefs(repo,source,[],ref,run);
- return out===null?null:out.split(/\r?\n/).some(line=>line.split("\t")[1]===ref);
+const SHA=/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** The commits a public repository's refs are at, by full name; null when it could not be read. */
+export async function publicHeads(repo,refs,source,run=execFile){
+ const out=await publicRefs(repo,source,[],refs,run);
+ return out===null?null:new Map(out.split(/\r?\n/).map(line=>line.split("\t")).filter(([sha,name])=>SHA.test(sha)&&refs.includes(name)).map(([sha,name])=>[name,sha]));
 }
-const githubGet=(path,token,run)=>run("https://api.github.com/repos/"+path,{headers:{accept:"application/vnd.github+json",authorization:"Bearer "+token,"user-agent":"openai-sessions-mcp","x-github-api-version":"2022-11-28"},redirect:"manual",signal:AbortSignal.timeout(10000)});
-/**
- * Whether GitHub shows the branch to the service's own token. Reading a branch
- * takes Contents: read; with Metadata: read alone the repository's events tell
- * it, which GitHub may publish late. False also when it could not be read.
- */
-export async function tokenHasBranch(repo,branch,token,run=fetch){
- if(typeof repo!=="string"||!PROJECT_REPO.test(repo))return false;
+/** GitHub's REST API for a repository; without a token as anybody. */
+const githubGet=(path,token,run)=>run("https://api.github.com/repos/"+path,{headers:{accept:"application/vnd.github+json",...(token?{authorization:"Bearer "+token}:{}),"user-agent":"openai-sessions-mcp","x-github-api-version":"2022-11-28"},redirect:"manual",signal:AbortSignal.timeout(10000)});
+/** What `to` has that `from` has not: {commits, files}, both counts; null when it could not be read. */
+export async function compareCommits(repo,from,to,token,run=fetch){
  try{
-  const direct=await githubGet(repo+"/branches/"+encodeURIComponent(branch),token,run);
-  await direct.body?.cancel();
-  if(direct.status===200)return true;
+  const r=await githubGet(repo+"/compare/"+from+"..."+to+"?per_page=1",token,run);
+  if(r.status!==200){await r.body?.cancel();return null;}
+  const {ahead_by,files}=await r.json();
+  return Number.isInteger(ahead_by)&&Array.isArray(files)?{commits:ahead_by,files:files.length}:null;
+ }catch{return null;}
+}
+/**
+ * Whether the branch at `head` changes anything: "changed", "unchanged" or
+ * "unverified". start is the commit the start branch was at before the session,
+ * base the one it is at now; either may be unknown.
+ */
+export async function judgeChange({start,base,head},compare){
+ if(head===start)return "unchanged";
+ const differs=d=>d.commits>0&&d.files>0;
+ const now=base?await compare(base,head):null;
+ if(now&&differs(now))return "changed";
+ const since=!start?null:start===base?now:await compare(start,head);
+ // All of it is in the start branch by now, but was not at the start: merged
+ // work, or a checkout of a newer start branch. That cannot be told apart.
+ return since&&!differs(since)?"unchanged":"unverified";
+}
+/** {sha}, {missing:true} for a 404 (which GitHub also answers for what it hides), or {} when it could not be read. */
+async function tokenHead(repo,branch,token,run){
+ const r=await githubGet(repo+"/branches/"+encodeURIComponent(branch),token,run);
+ if(r.status!==200){await r.body?.cancel();return r.status===404?{missing:true}:{};}
+ const sha=(await r.json())?.commit?.sha;
+ return typeof sha==="string"&&SHA.test(sha)?{sha}:{};
+}
+/** The commit a branch (or else the default one) is at, for the service's own token; null when it could not be read. */
+export async function tokenCommit(repo,branch,token,run=fetch){
+ if(typeof repo!=="string"||!PROJECT_REPO.test(repo))return null;
+ try{
+  const name=branch??(await tokenDefaultBranch(repo,token,run)).branch;
+  return name?(await tokenHead(repo,name,token,run)).sha??null:null;
+ }catch{return null;}
+}
+/**
+ * CloudCli.pushState with the service's own token. Commits take Contents: read.
+ * With Metadata: read alone only the repository's events are left: they can show
+ * that the branch was pushed, not what is on it, and GitHub publishes them late
+ * or not at all, so their silence says nothing.
+ */
+export async function tokenPushState(repo,branch,{base,start},token,run=fetch){
+ if(typeof repo!=="string"||!PROJECT_REPO.test(repo))return "unavailable";
+ try{
+  const own=await tokenHead(repo,branch,token,run);
+  if(own.sha||own.missing){
+   const from=await tokenCommit(repo,base,token,run);
+   if(own.sha)return await judgeChange({start,base:from,head:own.sha},(a,b)=>compareCommits(repo,a,b,token,run));
+   // Only a token that can read the start branch shows that this one is not there.
+   if(from)return "none";
+  }
   const r=await githubGet(repo+"/events?per_page=100",token,run);
-  if(r.status!==200){await r.body?.cancel();return false;}
-  // Newest first: the last thing that happened to the branch counts.
-  const last=(await r.json()).find(({type,payload:p})=>type==="PushEvent"?p?.ref==="refs/heads/"+branch:["CreateEvent","DeleteEvent"].includes(type)&&p?.ref_type==="branch"&&p.ref===branch);
-  return last!==undefined&&last.type!=="DeleteEvent";
- }catch{return false;}
+  if(r.status!==200){await r.body?.cancel();return "unavailable";}
+  // The last thing that happened to the branch counts; GitHub does not keep them in order.
+  const [last]=(await r.json()).filter(({type,payload:p})=>type==="PushEvent"?p?.ref==="refs/heads/"+branch:["CreateEvent","DeleteEvent"].includes(type)&&p?.ref_type==="branch"&&p.ref===branch).sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)));
+  return last!==undefined&&last.type!=="DeleteEvent"?"unverified":"pending";
+ }catch{return "unavailable";}
 }
 /**
  * The default branch by GitHub's repository metadata, read with the service's
@@ -140,10 +186,29 @@ export class CloudCli {
     if(branch)return {branch};
     return this.#githubToken?tokenDefaultBranch(repo,this.#githubToken):{reason:"no_token"};
   }
-  /** Whether GitHub shows the branch. False also when that could not be checked. The token is used only where the public lookup fails. */
-  async hasBranch(repo,branch){
-    const found=await publicHasBranch(repo,branch,this.env);
-    return found??(this.#githubToken?tokenHasBranch(repo,branch,this.#githubToken):false);
+  /** The commit a branch (or else the default one) is at now; null when it could not be read. */
+  async startCommit(repo,branch){
+    const ref=branch===undefined?"HEAD":"refs/heads/"+branch,heads=await publicHeads(repo,[ref],this.env);
+    if(heads)return heads.get(ref)??null;
+    return this.#githubToken?tokenCommit(repo,branch,this.#githubToken):null;
+  }
+  /**
+   * What GitHub shows of a branch a session was to push, against the branch it
+   * started from (base, or else the default) and that one's commit then (start):
+   * - changed: it is there, with changes of its own
+   * - unchanged: it is there, without any
+   * - none: it is not there
+   * - unverified: it is there, but what is on it could not be compared
+   * - pending: not seen yet, by a token that sees it late or not at all
+   * - unavailable: it could not be checked
+   * The token is used only where the public lookup fails.
+   */
+  async pushState(repo,branch,{base,start}={}){
+    const ref="refs/heads/"+branch,from=base===undefined?"HEAD":"refs/heads/"+base,token=this.#githubToken;
+    const heads=await publicHeads(repo,[ref,from],this.env);
+    if(!heads)return token?tokenPushState(repo,branch,{base,start},token):"unavailable";
+    if(!heads.has(ref))return "none";
+    return judgeChange({start,base:heads.get(from),head:heads.get(ref)},async(a,b)=>await compareCommits(repo,a,b)??(token?compareCommits(repo,a,b,token):null));
   }
   async planUsage(){return readPlanUsage(this);}
   async auth(env=this.env) {

@@ -2,7 +2,7 @@ import {test} from "vitest";
 import {planFixture} from "./usage-fixture.mjs";
 import assert from "node:assert/strict";
 import {Provider,Store,URI} from "../src/provider.mjs";
-import {CloudCli,CliFailure,cloudCommand,isolatedEnv,cloudFailureCategory,publicDefaultBranch,tokenDefaultBranch,tokenHasBranch,parsePublicDefaultHead} from "../src/cli.mjs";
+import {CloudCli,CliFailure,cloudCommand,isolatedEnv,cloudFailureCategory,publicDefaultBranch,tokenDefaultBranch,tokenPushState,judgeChange,parsePublicDefaultHead} from "../src/cli.mjs";
 import {createServer} from "../src/server.mjs";
 const thread="11111111-2222-4333-8444-555555555555";
 const environments=[{id:"saved_test",repo:"owner/repo",branch:"main"}];
@@ -125,29 +125,75 @@ test("a private default goes from the CLI's lookup to a start; the token is aske
   assert.deepEqual(await new CloudCli(options).defaultBranch("owner/private"),{reason:"no_token"});assert.equal(asked.length,1);
  }finally{globalThis.fetch=real;await fs.rm(directory,{recursive:true,force:true});}
 });
-test("a pushed branch is looked up in public first, then with the token",async()=>{
+const sha=c=>c.repeat(40);
+test("a change is what the branch has beyond the start branch, as it was and as it is",async()=>{
+ const diffs={"new>work":[1,2],"start>work":[3,4],"start>empty":[1,0],"new>empty":[1,0],"new>start":[0,0],"new>merged":[0,0],"start>merged":[2,3],"new>new":[0,0],"start>new":[2,3]};
+ const asked=[],judge=(head,start="start",base="new")=>judgeChange({start,base,head},async(a,b)=>{asked.push(a+">"+b);const d=diffs[a+">"+b];return d?{commits:d[0],files:d[1]}:null;});
+ assert.equal(await judge("start"),"unchanged");assert.equal(asked.length,0);
+ assert.equal(await judge("work"),"changed");assert.equal(asked.length,1);
+ assert.equal(await judge("empty"),"unchanged");
+ // The start branch did not move: one comparison is enough.
+ asked.length=0;assert.equal(await judge("empty","start","start"),"unchanged");assert.equal(asked.length,1);
+ // Merged already, or never more than a newer start branch: not known, so not called unchanged.
+ for(const head of ["merged","new"])assert.equal(await judge(head),"unverified");
+ // Unknown commits, or comparisons that fail.
+ assert.equal(await judge("work",null),"changed");
+ assert.equal(await judge("start",null),"unverified");assert.equal(await judge("work","start",null),"unverified");assert.equal(await judge("other"),"unverified");
+});
+test("a pushed branch is compared in public first, then with the token",async()=>{
  const fs=await import("node:fs/promises"),os=await import("node:os"),path=await import("node:path");
  const directory=await fs.mkdtemp(path.join(os.tmpdir(),"codex-branch-fixture-"));const real=globalThis.fetch;
  try{
-  // A git that reads only owner/open, which has only codex/there.
-  await fs.writeFile(path.join(directory,"git"),"#!/bin/sh\ncase \"$*\" in *owner/open*refs/heads/codex/there) printf '"+"a".repeat(40)+"\\trefs/heads/codex/there\\n';; *owner/open*) ;; *) exit 128;; esac\n",{mode:0o700});
-  let asked=0;globalThis.fetch=async()=>{asked++;return Response.json({name:"codex/there"});};
-  const options={codexHome:directory,env:{PATH:directory+":/usr/bin:/bin"}},cli=new CloudCli({...options,githubToken:"fixture"});
-  assert.deepEqual([await cli.hasBranch("owner/open","codex/there"),await cli.hasBranch("owner/open","codex/other")],[true,false]);assert.equal(asked,0);
-  assert.equal(await cli.hasBranch("owner/private","codex/there"),true);assert.equal(asked,1);
-  assert.equal(await new CloudCli(options).hasBranch("owner/private","codex/there"),false);assert.equal(asked,1);
+  // A git that reads only owner/open: its default is at a, codex/same too, codex/there at b.
+  await fs.writeFile(path.join(directory,"git"),`#!/bin/sh
+case "$*" in *owner/open*) ;; *) exit 128;; esac
+printf '${sha("a")}\\tHEAD\\n${sha("a")}\\trefs/heads/main\\n'
+case "$*" in *refs/heads/codex/same*) printf '${sha("a")}\\trefs/heads/codex/same\\n';; *refs/heads/codex/there*) printf '${sha("b")}\\trefs/heads/codex/there\\n';; esac
+`,{mode:0o700});
+  let asked=[],limited=false;
+  globalThis.fetch=async(url,{headers})=>{
+   asked.push([url.replace("https://api.github.com/repos/",""),headers.authorization??null]);
+   if(limited&&!headers.authorization)return new Response("",{status:403});
+   if(url.includes("/compare/"))return Response.json({ahead_by:1,files:[{}]});
+   if(url.includes("/branches/"))return Response.json({commit:{sha:sha(url.endsWith("main")?"a":"b")}});
+   return Response.json({full_name:"owner/private",default_branch:"main"});
+  };
+  const options={codexHome:directory,env:{PATH:directory+":/usr/bin:/bin"}},cli=new CloudCli({...options,githubToken:"fixture"}),open=new CloudCli(options);
+  assert.deepEqual([await cli.startCommit("owner/open"),await cli.startCommit("owner/open","main"),await cli.startCommit("owner/open","gone")],[sha("a"),sha("a"),null]);
+  const from={start:sha("a")};
+  assert.deepEqual([await cli.pushState("owner/open","codex/other",from),await cli.pushState("owner/open","codex/same",from)],["none","unchanged"]);assert.equal(asked.length,0);
+  const compare="owner/open/compare/"+sha("a")+"..."+sha("b")+"?per_page=1";
+  assert.equal(await cli.pushState("owner/open","codex/there",{...from,base:"main"}),"changed");assert.deepEqual(asked,[[compare,null]]);
+  // Out of GitHub's anonymous allowance: the token, or else not known.
+  limited=true;asked=[];
+  assert.equal(await cli.pushState("owner/open","codex/there",from),"changed");assert.deepEqual(asked,[[compare,null],[compare,"Bearer fixture"]]);
+  assert.equal(await open.pushState("owner/open","codex/there",from),"unverified");
+  asked=[];
+  assert.equal(await cli.startCommit("owner/private"),sha("a"));assert.equal(await cli.pushState("owner/private","codex/there",from),"changed");
+  assert.ok(asked.every(([,auth])=>auth==="Bearer fixture"));
+  asked=[];assert.deepEqual([await open.startCommit("owner/private"),await open.pushState("owner/private","codex/there",from)],[null,"unavailable"]);assert.equal(asked.length,0);
  }finally{globalThis.fetch=real;await fs.rm(directory,{recursive:true,force:true});}
 });
-test("a token that may not read branches finds a push in the repository's events",async()=>{
+test("a missing branch is one only to a token that reads the start branch",async()=>{
+ const state=answers=>tokenPushState("owner/private","codex/x",{base:"main",start:sha("a")},"fixture",async url=>answers[Object.keys(answers).find(k=>url.includes(k))]());
+ const at=c=>()=>Response.json({commit:{sha:sha(c)}}),no=status=>()=>new Response("",{status});
+ assert.equal(await state({"codex%2Fx":no(404),"/branches/main":at("a")}),"none");
+ assert.equal(await state({"codex%2Fx":no(404),"/branches/main":no(404),"/events":()=>Response.json([])}),"pending");
+ assert.equal(await state({"codex%2Fx":at("a"),"/branches/main":at("a")}),"unchanged");
+ assert.equal(await state({"codex%2Fx":at("b"),"/branches/main":at("a"),"/compare/":no(500)}),"unverified");
+});
+test("a Metadata-only token sees that a branch was pushed in the events, never that nothing was",async()=>{
  const urls=[],github=events=>async(url,opts)=>{urls.push(url);assert.equal(opts.headers.authorization,"Bearer fixture");return url.includes("/branches/")?new Response("",{status:403}):events;};
- const has=events=>tokenHasBranch("owner/private","codex/x","fixture",github(events));
+ const state=events=>tokenPushState("owner/private","codex/x",{base:"main"},"fixture",github(events));
  const push={type:"PushEvent",payload:{ref:"refs/heads/codex/x"}},ref=(type,name="codex/x",ref_type="branch")=>({type,payload:{ref:name,ref_type}});
- assert.equal(await has(Response.json([{type:"WatchEvent",payload:{}},push])),true);
+ assert.equal(await state(Response.json([{type:"WatchEvent",payload:{}},push])),"unverified");
  assert.deepEqual(urls,["https://api.github.com/repos/owner/private/branches/codex%2Fx","https://api.github.com/repos/owner/private/events?per_page=100"]);
- assert.equal(await has(Response.json([ref("CreateEvent")])),true);
- for(const events of [[],[ref("CreateEvent","codex/y"),ref("CreateEvent","codex/x","tag")],[ref("DeleteEvent"),push]])assert.equal(await has(Response.json(events)),false);
- assert.equal(await has(new Response("",{status:404})),false);
- assert.equal(await tokenHasBranch("owner/private","codex/x","fixture",async()=>{throw Error("down");}),false);
+ assert.equal(await state(Response.json([ref("CreateEvent")])),"unverified");
+ for(const events of [[],[ref("CreateEvent","codex/y"),ref("CreateEvent","codex/x","tag")],[ref("DeleteEvent"),push]])assert.equal(await state(Response.json(events)),"pending");
+ // Not in the order they happened.
+ assert.equal(await state(Response.json([{...push,created_at:"2026-01-01T00:00:00Z"},{...ref("DeleteEvent"),created_at:"2026-01-02T00:00:00Z"}])),"pending");
+ assert.equal(await state(new Response("",{status:404})),"unavailable");
+ assert.equal(await tokenPushState("owner/private","codex/x",{},"fixture",async()=>{throw Error("down");}),"unavailable");
 });
 test("a message repeated while its default branch is looked up starts one session",async()=>{
  const cli=new Fake(),p=new Provider({cli,environments});
@@ -238,6 +284,7 @@ test("process-level fake executable verifies JSONL, stdin, native handoff and un
   const binary=path.join(directory,"fake-codex");
   await fs.copyFile(new URL("./fake-codex.mjs.fixture",import.meta.url),binary);await fs.chmod(binary,0o700);
   const cli=new CloudCli({binary,cwd:directory,codexHome:path.join(directory,"home"),env:{...process.env,OPENAI_API_KEY:"fake-key",CODEX_API_KEY:"fake-key"},timeoutMs:10000});
+  cli.startCommit=async()=>null; // no real GitHub
   const p=new Provider({cli,environments});
   const a=(await p.rpc("SendMessage",start("real-fixture","hello"))).task;assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(a.artifacts[0].parts[0].text,"Result: hello");
   const b=(await p.rpc("SendMessage",message("r","resume",{contextId:a.contextId}))).task;assert.equal(b.artifacts[0].parts[0].text,"Result: resume");

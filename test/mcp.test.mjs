@@ -18,8 +18,9 @@ const thread="11111111-2222-4333-8444-555555555555";
 const ownName=spec=>/`(codex\/[0-9a-f-]{36})`/.exec(spec.prompt)?.[1];
 /** A Cloud turn that ends as `next` says: a reply, a failure, or nothing yet. */
 class Fake{
- signedIn=true;next="reply";calls=[];remote=new Set();
- async hasBranch(_repo,branch){return this.remote.has(branch);}
+ signedIn=true;next="reply";calls=[];remote=new Map();
+ async startCommit(repo,branch){return "start of "+repo+" "+branch;}
+ async pushState(_repo,branch,from){this.from=from;return this.remote.get(branch)??"none";}
  async planUsage(){return planFixture();}
  async auth(){if(!this.signedIn)throw new CliFailure("auth","signed out");}
  async run(spec,emit){
@@ -173,7 +174,7 @@ test("get_session gives the branch a session pushed, never the one it started fr
  cli.run=async(spec,emit)=>{
   cli.calls.push(spec);emit({type:"thread.started",thread_id:spec.threadId??thread.slice(0,-1)+ ++threads});
   await gate;
-  if(spec.prompt.startsWith("push"))cli.remote.add(ownName(spec));
+  if(spec.prompt.startsWith("push"))cli.remote.set(ownName(spec),"changed");
   emit({type:"item.completed",item:{type:"agent_message",id:"a",text:"Done"}});emit({type:"turn.completed"});
  };
  try{
@@ -185,9 +186,31 @@ test("get_session gives the branch a session pushed, never the one it started fr
   // A follow-up goes as it is, and what it pushes is seen too.
   await m.ok("send_message",{session_id:reads.session_id,message:"now push"});await idle(reads);
   assert.equal(cli.calls.at(-1).prompt,"now push");
-  cli.remote.add("codex/"+reads.session_id);
+  cli.remote.set("codex/"+reads.session_id,"changed");
   assert.equal(await branch(reads),"codex/"+reads.session_id);
  }finally{await m.close();}
+});
+test("get_session tells nothing pushed from a push that is not known",async()=>{
+ const cli=new Fake(),m=await connected(cli);
+ try{
+  const {session_id}=await m.ok("start_session",{repo:"owner/repo",branch:"main",task:"x"}),own="codex/"+session_id;
+  while((await m.ok("session_status",{session_id})).state==="working");
+  const see=async push=>{cli.remote.set(own,push);const {branch,pending_note}=(await m.ok("get_session",{session_id})).session;return [branch,pending_note];};
+  for(const push of ["none","unchanged"])assert.deepEqual(await see(push),[null,null]);
+  assert.deepEqual(cli.from,{base:"main",start:"start of owner/repo main"});
+  for(const push of ["pending","unavailable"]){const [branch,note]=await see(push);assert.equal(branch,null);assert.match(note,/not known whether/);assert.ok(note.includes(own));}
+  assert.deepEqual((await see("unverified")).map(x=>/could not be verified/.test(x)||x),[own,true]);
+  // A failed look keeps what was seen; one that succeeds decides.
+  assert.equal((await see("unavailable"))[0],own);assert.deepEqual(await see("unchanged"),[null,null]);
+  assert.deepEqual(await see("changed"),[own,null]);assert.deepEqual(await see("none"),[own,null]);
+ }finally{await m.close();}
+});
+test("a branch an earlier version took for pushed is checked again",async()=>{
+ const cli=new Fake(),first=new Provider({cli,environments}),s=first.create(environments[0],"old");
+ s.threadId=thread;s.pushedBranch="codex/"+s.id;
+ const p=new Provider({cli,environments,store:first.store});
+ assert.equal(p.detail(s).branch,"codex/"+s.id);
+ await p.checkPushed(s);assert.equal(p.detail(s).branch,null);
 });
 
 test("interrupt is never acknowledged, and a busy session takes no message",async()=>{
