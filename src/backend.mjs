@@ -34,7 +34,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   // Shared protocol >= next release must preserve branch omission.
   providerDefaultBranch:true,
   notes:{
-   start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. A named branch may use the default project only when GitHub confirms, immediately before launch, that it is the repository's default (a private repository needs the service's own read-only GitHub token for that; otherwise leave the branch out to start on the default); this is not a native pinned branch. No local repository is cloned.",
+   start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. A named branch may use the default project only when GitHub confirms, immediately before launch, that it is the repository's default (a private repository needs the service's own read-only GitHub token for that; otherwise leave the branch out to start on the default); this is not a native pinned branch. No local repository is cloned. Each session is told to push to a branch of its own; get_session gives it as branch once GitHub shows it, and null until then.",
    send_message:"Codex cloud takes a message only once the previous turn is confirmed complete.",
    interrupt_session:"Codex cloud cannot cancel a turn: it answers acknowledged: false and the turn goes on; stop it in Codex cloud.",
   },
@@ -44,7 +44,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
    return provider.find(v)?.id??v;
   },
   async list(limit){return {sessions:provider.newest(limit).map(s=>provider.listed(s)),note:LIST_NOTE};},
-  async get(id){const s=provider.session(id);return {session:provider.detail(s),waiting:{note:provider.pendingNote(s)}};},
+  async get(id){const s=provider.session(id);await provider.checkPushed(s);return {session:provider.detail(s),waiting:{note:provider.pendingNote(s)}};},
   async status(id,query){
    const s=provider.session(id),r=provider.read(s,query);
    return {session:provider.basics(s),state:provider.state(s),recent:r.recent,nextCursor:r.nextCursor,messages:r.messages,messagesNote:null,lastEventAt:r.lastEventAt,waiting:{note:provider.pendingNote(s)}};

@@ -41,17 +41,45 @@ export function parsePublicDefaultHead(output){
  if(!match||match[1].includes("..")||! /^(?:[0-9a-f]{40}|[0-9a-f]{64})\tHEAD$/.test(lines[1]))return null;
  return match[1];
 }
-export async function publicDefaultBranch(repo,source,run=execFile){
+/** git ls-remote on a public GitHub repository, without credentials: its output, or null when it could not be read. */
+async function publicRefs(repo,source,flags,ref,run){
  if(typeof repo!=="string"||!PROJECT_REPO.test(repo))return null;
  let dir;
  try{
   dir=mkdtempSync(join(tmpdir(),"codex-public-head-"));
   const env={PATH:source.PATH??"/usr/bin:/bin",HOME:dir,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_COUNT:"0",GIT_TERMINAL_PROMPT:"0",GIT_ASKPASS:"/bin/false",SSH_ASKPASS:"/bin/false"};
   for(const key of ["SSL_CERT_FILE","SSL_CERT_DIR"])if(typeof source[key]==="string")env[key]=source[key];
-  const args=["-c","credential.helper=","-c","http.followRedirects=false","-c","protocol.allow=never","-c","protocol.https.allow=always","ls-remote","--symref","--","https://github.com/"+repo.toLowerCase(),"HEAD"];
-  const out=await new Promise(resolve=>run("git",args,{cwd:dir,env,timeout:10000,maxBuffer:16384,encoding:"utf8"},(error,stdout)=>resolve(error?null:stdout)));
-  return out===null?null:parsePublicDefaultHead(out);
+  const args=["-c","credential.helper=","-c","http.followRedirects=false","-c","protocol.allow=never","-c","protocol.https.allow=always","ls-remote",...flags,"--","https://github.com/"+repo.toLowerCase(),ref];
+  return await new Promise(resolve=>run("git",args,{cwd:dir,env,timeout:10000,maxBuffer:16384,encoding:"utf8"},(error,stdout)=>resolve(error?null:stdout)));
  }catch{return null;}finally{if(dir)rmSync(dir,{recursive:true,force:true});}
+}
+export async function publicDefaultBranch(repo,source,run=execFile){
+ const out=await publicRefs(repo,source,["--symref"],"HEAD",run);
+ return out===null?null:parsePublicDefaultHead(out);
+}
+/** Whether a public repository has the branch; null when it could not be read. */
+export async function publicHasBranch(repo,branch,source,run=execFile){
+ const ref="refs/heads/"+branch,out=await publicRefs(repo,source,[],ref,run);
+ return out===null?null:out.split(/\r?\n/).some(line=>line.split("\t")[1]===ref);
+}
+const githubGet=(path,token,run)=>run("https://api.github.com/repos/"+path,{headers:{accept:"application/vnd.github+json",authorization:"Bearer "+token,"user-agent":"openai-sessions-mcp","x-github-api-version":"2022-11-28"},redirect:"manual",signal:AbortSignal.timeout(10000)});
+/**
+ * Whether GitHub shows the branch to the service's own token. Reading a branch
+ * takes Contents: read; with Metadata: read alone the repository's events tell
+ * it, which GitHub may publish late. False also when it could not be read.
+ */
+export async function tokenHasBranch(repo,branch,token,run=fetch){
+ if(typeof repo!=="string"||!PROJECT_REPO.test(repo))return false;
+ try{
+  const direct=await githubGet(repo+"/branches/"+encodeURIComponent(branch),token,run);
+  await direct.body?.cancel();
+  if(direct.status===200)return true;
+  const r=await githubGet(repo+"/events?per_page=100",token,run);
+  if(r.status!==200){await r.body?.cancel();return false;}
+  // Newest first: the last thing that happened to the branch counts.
+  const last=(await r.json()).find(({type,payload:p})=>type==="PushEvent"?p?.ref==="refs/heads/"+branch:["CreateEvent","DeleteEvent"].includes(type)&&p?.ref_type==="branch"&&p.ref===branch);
+  return last!==undefined&&last.type!=="DeleteEvent";
+ }catch{return false;}
 }
 /**
  * The default branch by GitHub's repository metadata, read with the service's
@@ -61,7 +89,7 @@ export async function publicDefaultBranch(repo,source,run=execFile){
 export async function tokenDefaultBranch(repo,token,run=fetch){
  if(typeof repo!=="string"||!PROJECT_REPO.test(repo))return {reason:"denied"};
  try{
-  const r=await run("https://api.github.com/repos/"+repo,{headers:{accept:"application/vnd.github+json",authorization:"Bearer "+token,"user-agent":"openai-sessions-mcp","x-github-api-version":"2022-11-28"},redirect:"manual",signal:AbortSignal.timeout(10000)});
+  const r=await githubGet(repo,token,run);
   if(r.status!==200){
    await r.body?.cancel();
    const limited=r.headers.get("x-ratelimit-remaining")==="0"||r.headers.has("retry-after");
@@ -109,6 +137,11 @@ export class CloudCli {
     const branch=await publicDefaultBranch(repo,this.env);
     if(branch)return {branch};
     return this.#githubToken?tokenDefaultBranch(repo,this.#githubToken):{reason:"no_token"};
+  }
+  /** Whether GitHub shows the branch. False also when that could not be checked. The token is used only where the public lookup fails. */
+  async hasBranch(repo,branch){
+    const found=await publicHasBranch(repo,branch,this.env);
+    return found??(this.#githubToken?tokenHasBranch(repo,branch,this.#githubToken):false);
   }
   async planUsage(){return readPlanUsage(this);}
   async auth() {
