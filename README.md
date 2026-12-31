@@ -342,3 +342,7 @@ those things.
 
 No auth attempt, token creation, secret reading, Cloud run, or paid use was
 performed during this research.
+
+### Included usage admission
+
+Before each initial or resumed Cloud turn, the shared provider reads official ChatGPT account rate limits. Missing, ambiguous, stale, supplemental-credit or exhausted quota is refused before Cloud submission. A full window remains visible in plan_usage but is not admissible. A refusal is never replayed automatically; a fresh explicit follow-up may proceed after quota recovers. This is a local preflight, not an atomic billing guarantee: set workspace spend controls appropriately. No paid API or key fallback.

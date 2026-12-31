@@ -106,6 +106,24 @@ test("missing repo asks then uses exact allowlisted environment; unsupported fie
  await assert.rejects(p.rpc("SendMessage",message("m4","task",{metadata:{[URI]:{repo:"owner/repo",connectors:true}}})),/connectors/);
  assert.equal(cli.calls.length,1);
 });
+test("A2A usage admission failure records no Cloud submission and never auto-replays",async()=>{
+ const cli=new Fake(),p=new Provider({cli,environments});
+ cli.planUsage=async()=>{throw Error("synthetic secret");};
+ const denied=(await p.rpc("SendMessage",start("denied","start"))).task;
+ assert.equal(denied.status.state,"TASK_STATE_FAILED");assert.match(denied.status.message.parts[0].text,/Nothing was submitted/);
+ assert.equal(cli.calls.length,0);assert.doesNotMatch(JSON.stringify(denied),/synthetic secret/);
+ cli.planUsage=async()=>planFixture();
+ assert.equal((await p.rpc("SendMessage",start("denied","start"))).task.id,denied.id);assert.equal(cli.calls.length,0);
+ const a=(await p.rpc("SendMessage",start("allowed","start"))).task;
+ assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(cli.calls.length,1);
+ cli.planUsage=async()=>{const p=planFixture();p.five_hour.used_percent=100;return p;};
+ const request=message("denied-followup","resume",{contextId:a.contextId});
+ const deniedFollowup=(await p.rpc("SendMessage",request)).task;assert.equal(deniedFollowup.status.state,"TASK_STATE_FAILED");assert.equal(cli.calls.length,1);
+ cli.planUsage=async()=>planFixture();
+ assert.equal((await p.rpc("SendMessage",request)).task.id,deniedFollowup.id);assert.equal(cli.calls.length,1);
+ const resumed=(await p.rpc("SendMessage",message("new-followup","resume",{contextId:a.contextId}))).task;
+ assert.equal(resumed.status.state,"TASK_STATE_COMPLETED");assert.equal(cli.calls.length,2);assert.equal(cli.calls[1].threadId,thread);assert.notEqual(resumed.id,deniedFollowup.id);
+});
 test("auth-required safely retries same request only after sign-in",async()=>{
  const cli=new Fake();cli.signedIn=false;const p=new Provider({cli,environments});
  let a=(await p.rpc("SendMessage",start())).task;assert.equal(a.status.state,"TASK_STATE_AUTH_REQUIRED");assert.equal(cli.calls.length,0);

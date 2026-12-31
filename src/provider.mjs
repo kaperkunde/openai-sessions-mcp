@@ -7,6 +7,7 @@ import {dirname} from "node:path";
 import {clean,MAX_ITEM_CHARS,MAX_MESSAGE_CHARS,Refusal,NotFound} from "@kaperkunde/agent-sessions";
 import pkg from "../package.json" with {type:"json"};
 import {CliFailure,THREAD_ID,CLOUD_ENV_ID,PROJECT_REPO} from "./cli.mjs";
+import {requireIncludedUsage,UsageUnavailable} from "./usage.mjs";
 export const URI="urn:kaperkunde:a2a:coding-sessions:v1";
 export const VERSION=pkg.version;
 /** Where this provider's own fields go in _meta: not part of the protocol. */
@@ -83,6 +84,7 @@ export class Provider{
   if(t.wait==="native")return (t.need==="question"?"Codex cloud asked a question":"Codex cloud asked for an approval or input")+", which its CLI neither shows nor answers: open the thread in Codex cloud.";
   if(t.wait==="uncertain")return "The turn's end could not be confirmed"+(t.diagnostic?" ("+t.diagnostic+")":"")+": inspect Codex cloud before sending more. Nothing is retried.";
   if(t.wait==="auth")return "Codex cloud was signed out, so the last message was not submitted.";
+  if(t.admissionDenied)return "Included ChatGPT allowance is not verified or is exhausted. Nothing was submitted.";
   if(t.wait==="repo")return "No repository was named yet (an A2A start): nothing was submitted.";
   return null;
  }
@@ -172,12 +174,14 @@ export class Provider{
   try{
    // Explicit auth gate before starting/resuming. Failure here is safe to retry.
    await this.cli.auth();
+   await requireIncludedUsage(this.cli);
    accepted=true;status(t,S.WORKING);this.store.save();
    await this.cli.run({environmentId:s.projectRepo?undefined:s.nativeEnvironmentId??s.environmentId,projectRepo:s.projectRepo,threadId:s.threadId,prompt:t.request.text},event=>{this.absorb(s,t,event,turn);first();});
    if(!turn.completed||turn.failed||!s.threadId||!turn.replies.size)throw new CliFailure("uncertain","Cloud completion could not be confirmed with a final reply. Inspect native Cloud before retrying.",true);
    this.complete(s,t,[...turn.replies.values()].at(-1));
   }catch(e){
    if(!accepted&&e.kind==="auth"){t.wait="auth";status(t,S.AUTH_REQUIRED,"Sign in to the authorized ChatGPT workspace (the sign-in page in PCP, or the dedicated Codex CLI home). Then resend the held message; nothing was submitted.");}
+   else if(!accepted&&e instanceof UsageUnavailable){t.admissionDenied=true;t.wait=undefined;s.lastEnd=s.seq;status(t,S.FAILED,"Included ChatGPT allowance is not verified or is exhausted. Nothing was submitted.");}
    else if(!accepted){status(t,S.FAILED,"Could not verify an authorized ChatGPT login. Nothing was submitted.");t.wait="uncertain";}
    else {if(e instanceof CliFailure&&e.diagnostic)t.diagnostic=e.diagnostic;if(THREAD_ID.test(e.threadId)&&(!s.threadId||s.threadId===e.threadId)){s.threadId=e.threadId;this.noteStart(s,t);}t.wait=e.kind==="input"?"native":"uncertain";if(t.wait==="native")t.need=e.need??"permission";status(t,S.INPUT_REQUIRED,e.kind==="input"?"Codex Cloud requires native input or approval. Open Codex Cloud; this provider cannot answer it.":"Cloud work may be submitted or incomplete. Inspect native Codex Cloud before any retry; the provider will not retry automatically.");}
   }finally{s.updatedAt=now();delete s.interruptAsked;(t.metadata[CODEX_META]??={}).sessionState=t.status.state;this.store.save();}
