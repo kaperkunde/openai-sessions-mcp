@@ -53,7 +53,18 @@ late; adding **Contents: read** to the token shows it at once.
 
 ## Installing
 
-With PCP, launch the service from [docs/pcp-service.yaml](docs/pcp-service.yaml).
+With PCP, launch the service from the definition that is published with each
+image and pins exactly that one. On a machine with Docker or Podman, such as the
+server that will run it (it is a layer on the same image), print it:
+
+```sh
+docker run --rm ghcr.io/kaperkunde/openai-sessions-mcp:pcp-service
+```
+
+`pcp-service-sha-<commit>` is the one of a given commit. Do not install from
+[docs/pcp-service.yaml](docs/pcp-service.yaml): it is the source of that
+definition, and its own image can be an earlier one.
+
 Nothing has to be filled in: PCP makes the transport token, and an empty volume
 is all it needs. Then:
 
@@ -122,8 +133,9 @@ new settings. One instance writes to it at a time. Keep backups private.
 
 The image runs as the nonroot `node` user and bundles the official CLI 0.180.0
 through an integrity-locked dependency. CI installs it on an empty volume before
-publishing. Deploy it by **digest**. The service definition names a published
-one; PCP finds newer ones through its `source`. Publish the API port, 8080, to
+publishing, and again from the published definition before `latest` and
+`pcp-service` move to it. Deploy it by **digest**. The published service
+definition names its own; PCP finds newer ones through its `source`. Publish the API port, 8080, to
 the host's loopback only.
 
 ### Without PCP
@@ -246,6 +258,8 @@ made other than a loopback test HTTP server.
 `test/packaged-install.sh IMAGE` installs a built image on an empty volume with
 the real CLI: it asks for the sign-in, a refused one can be retried, and a new
 container on the same volume carries on. It needs Docker and no account.
+`scripts/release.sh LOCAL_IMAGE REPOSITORY COMMIT` is what the publish job runs;
+CI runs it on every pull request too, against a throwaway local registry.
 
 Not covered by tests, because they need a signed-in account: a completed
 sign-in, a live Cloud start and resume, and how a native prompt is worded. Check
