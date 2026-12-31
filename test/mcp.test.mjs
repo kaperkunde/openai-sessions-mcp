@@ -15,9 +15,11 @@ import {CodexSignIn} from "../src/signin.mjs";
 const environments=[{id:"saved_test",repo:"owner/repo",branch:"main"}];
 const URI="urn:kaperkunde:a2a:coding-sessions:v1";
 const thread="11111111-2222-4333-8444-555555555555";
+const ownName=spec=>/`(codex\/[0-9a-f-]{36})`/.exec(spec.prompt)?.[1];
 /** A Cloud turn that ends as `next` says: a reply, a failure, or nothing yet. */
 class Fake{
- signedIn=true;next="reply";calls=[];
+ signedIn=true;next="reply";calls=[];remote=new Set();
+ async hasBranch(_repo,branch){return this.remote.has(branch);}
  async planUsage(){return planFixture();}
  async auth(){if(!this.signedIn)throw new CliFailure("auth","signed out");}
  async run(spec,emit){
@@ -143,6 +145,33 @@ test("MCP denies unverified or exhausted allowance before Cloud start and follow
   cli.planUsage=async()=>planFixture();await m.ok("send_message",{session_id,message:"fresh explicit request"});assert.equal(cli.calls.length,2);assert.equal(cli.calls[1].threadId,thread);
  }finally{await m.close();}
 });
+test("get_session gives the branch a session pushed, never the one it started from",async()=>{
+ const cli=new Fake(),m=await connected(cli);
+ const start=task=>m.ok("start_session",{repo:"owner/repo",branch:"main",task});
+ const branch=async({session_id})=>(await m.ok("get_session",{session_id})).session.branch;
+ const idle=async({session_id})=>{while((await m.ok("session_status",{session_id})).state==="working");};
+ // Two turns that run at once: the task says which one pushes.
+ let release;const gate=new Promise(r=>{release=r;});let threads=0;
+ cli.run=async(spec,emit)=>{
+  cli.calls.push(spec);emit({type:"thread.started",thread_id:spec.threadId??thread.slice(0,-1)+ ++threads});
+  await gate;
+  if(spec.prompt.startsWith("push"))cli.remote.add(ownName(spec));
+  emit({type:"item.completed",item:{type:"agent_message",id:"a",text:"Done"}});emit({type:"turn.completed"});
+ };
+ try{
+  const [pushes,reads]=await Promise.all([start("push"),start("read")]);
+  assert.deepEqual([await branch(pushes),await branch(reads)],[null,null]);
+  release();await idle(pushes);await idle(reads);
+  assert.deepEqual(cli.calls.map(ownName).sort(),[pushes,reads].map(s=>"codex/"+s.session_id).sort());
+  assert.deepEqual([await branch(pushes),await branch(reads)],["codex/"+pushes.session_id,null]);
+  // A follow-up goes as it is, and what it pushes is seen too.
+  await m.ok("send_message",{session_id:reads.session_id,message:"now push"});await idle(reads);
+  assert.equal(cli.calls.at(-1).prompt,"now push");
+  cli.remote.add("codex/"+reads.session_id);
+  assert.equal(await branch(reads),"codex/"+reads.session_id);
+ }finally{await m.close();}
+});
+
 test("interrupt is never acknowledged, and a busy session takes no message",async()=>{
  const cli=new Fake();cli.next="hang";const m=await connected(cli);
  try{

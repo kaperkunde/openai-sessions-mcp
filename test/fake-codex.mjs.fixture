@@ -23,6 +23,7 @@ if(argv.join(" ")==="app-server --forced-login-method chatgpt --stdio"){
 if(!argv.includes("--cloud")||!argv.includes("--json")||["OPENAI_API_KEY","CODEX_API_KEY","CODEX_ACCESS_TOKEN"].some(k=>process.env[k])){console.error("NOT CLOUD");process.exit(9);}
 if(!argv.includes("--skip-git-repo-check")){console.error("Not inside a trusted directory and --skip-git-repo-check was not specified.");process.exit(1);}
 let prompt="";for await(const chunk of process.stdin)prompt+=chunk;
+prompt=prompt.split("\n\n---\n")[0];
 if(prompt==="check-default-project"){
  if(argv.includes("--env")||execFileSync("git",["remote","get-url","origin"],{encoding:"utf8"}).trim()!=="https://github.com/owner/other")process.exit(8);
 }
