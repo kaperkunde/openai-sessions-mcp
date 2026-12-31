@@ -4,7 +4,7 @@
 import {randomUUID,createHash} from "node:crypto";
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from "node:fs";
 import {dirname} from "node:path";
-import {clean,isTitle,MAX_ITEM_CHARS,MAX_MESSAGE_CHARS,Refusal,NotFound} from "@kaperkunde/agent-sessions";
+import {clean,DEFAULT_LIMITS,isTitle,MAX_ITEM_CHARS,MAX_MESSAGE_CHARS,Refusal,NotFound} from "@kaperkunde/agent-sessions";
 import pkg from "../package.json" with {type:"json"};
 import {CliFailure,THREAD_ID,CLOUD_ENV_ID,PROJECT_REPO} from "./cli.mjs";
 import {requireIncludedUsage,UsageUnavailable} from "./usage.mjs";
@@ -25,6 +25,8 @@ export class RpcError extends Error{constructor(code,message,data){super(message
 const bad=m=>new RpcError(-32602,m);
 const no=m=>new RpcError(-32601,m);
 const missing=()=>new RpcError(-32001,"Task or session not found");
+/** The A2A door takes as long a text as the MCP tools do. */
+const MAX_TEXT=DEFAULT_LIMITS.message_chars;
 const ID=/^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/;
 const DEFAULT_ID="codex_default";
 /** Why a default branch is not known, by the reason cli.defaultBranch gave. */
@@ -63,7 +65,7 @@ const EXTENSION_FIELDS=["repo","branch","environmentId","title","extraRepos","co
 function validated(p){
   const m=p?.message;if(!m||m.role!=="ROLE_USER"||typeof m.messageId!=="string"||!m.messageId||m.messageId.length>512||!Array.isArray(m.parts)||m.parts.length<1||m.parts.length>20) throw bad("Expected a text ROLE_USER message with messageId");
   const parts=m.parts;if(parts.some(x=>typeof x?.text!=="string"||x.data!==undefined||x.raw!==undefined||x.url!==undefined))throw bad("Only text message parts are supported; native Cloud approvals cannot be answered through this provider");
-  const text=parts.map(x=>x.text).join("\n");if(text.length>20000||!text.trim())throw bad("Message must contain 1–20000 text characters");
+  const text=parts.map(x=>x.text).join("\n");if(text.length>MAX_TEXT||!text.trim())throw bad("Message must contain 1–"+MAX_TEXT+" text characters");
   const a=p.metadata?.[URI], b=m.metadata?.[URI];keys(a,EXTENSION_FIELDS,"extension");keys(b,EXTENSION_FIELDS,"extension");
   const meta={...a,...b};
   for(const k of ["repo","branch","environmentId","title"])if(meta[k]!==undefined&&typeof meta[k]!=="string")throw bad("Invalid "+k);

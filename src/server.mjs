@@ -12,7 +12,8 @@ import {CodexSignIn} from "./signin.mjs";
 import {CloudCli} from "./cli.mjs";
 import {setupTool} from "./setup.mjs";
 function matches(a,b){const x=Buffer.from(a??""),y=Buffer.from(b??"");return x.length===y.length&&timingSafeEqual(x,y);}
-const MAX_BODY_BYTES=200000;
+// The longest task or message, also when its client writes every character as \uXXXX.
+const MAX_BODY_BYTES=400000;
 /** A Node request as the fetch Request the MCP handler takes. */
 function webRequest(req){
  const headers=new Headers();for(const [name,value] of Object.entries(req.headers))for(const v of [value].flat())headers.append(name,v);
@@ -43,6 +44,7 @@ export function createServer({provider,token,publicUrl,backend=codexBackend(prov
    if(url.pathname==="/mcp")return sendWeb(res,await mcp.fetch(webRequest(req)));
    if(req.method!=="POST"||url.pathname!=="/a2a")return reply(res,404,{error:"Not found"});
    if(req.headers["a2a-version"]&&req.headers["a2a-version"]!=="1.0")throw new RpcError(-32600,"A2A 1.0 only");
+   req.setEncoding("utf8"); // a character can lie across two chunks
    let body="";for await(const chunk of req){body+=chunk;if(body.length>MAX_BODY_BYTES)throw new RpcError(-32600,"Request too large");}
    let r;try{r=JSON.parse(body);}catch{throw new RpcError(-32700,"Invalid JSON");}
    if(!r||r.jsonrpc!=="2.0"||!["string","number"].includes(typeof r.id)||typeof r.method!=="string"||r.params!==undefined&&(!r.params||Array.isArray(r.params)||typeof r.params!=="object"))throw new RpcError(-32600,"Invalid JSON-RPC request");

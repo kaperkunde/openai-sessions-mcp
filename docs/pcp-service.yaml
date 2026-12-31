@@ -1,7 +1,7 @@
 # PCP's service definition for this server (PCP launches it on your SSH server).
 # To install, take the copy that each release publishes with its own image pinned:
 #   docker run --rm ghcr.io/kaperkunde/openai-sessions-mcp:pcp-service
-# This file is what that copy is made from (scripts/release.sh); image here is
+# This file is what that copy is made from (kk-service-release); image here is
 # only an earlier published build. test/install.test.mjs holds it to PCP's limits.
 pcp_format: 6
 version: 1
