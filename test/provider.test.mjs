@@ -1,4 +1,5 @@
 import {test} from "vitest";
+import {execFileSync} from "node:child_process";
 import {planFixture} from "./usage-fixture.mjs";
 import assert from "node:assert/strict";
 import {Provider,Store,URI} from "../src/provider.mjs";
@@ -75,6 +76,8 @@ test("default project is automatic for an omitted branch",async()=>{
  assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(cli.calls[0].projectRepo,"owner/other");assert.equal(cli.calls[0].environmentId,undefined);
  assert.deepEqual(cloudCommand({projectRepo:"owner/other"}),["exec","--cloud","--skip-git-repo-check","--json","-"]);
  assert.throws(()=>cloudCommand({projectRepo:"owner/../bad"}));
+ assert.deepEqual(cloudCommand({noRepo:true}),["exec","--cloud","--skip-git-repo-check","--json","-"]);
+ assert.throws(()=>cloudCommand({}));
 });
 
 test("explicit default is checked exactly, rejected on mismatch or unverified",async()=>{
@@ -298,6 +301,9 @@ test("process-level fake executable verifies JSONL, stdin, native handoff and un
    return true;
   });
   await cli.run({projectRepo:"owner/other",prompt:"check-default-project"},()=>{});
+  // Also where the service itself runs in a checkout, whose origin the CLI would take.
+  const checkout=path.join(directory,"checkout");execFileSync("git",["init","--quiet",checkout]);execFileSync("git",["-C",checkout,"remote","add","origin","https://github.com/owner/other"]);
+  const own=cli.cwd;cli.cwd=checkout;await cli.run({noRepo:true,prompt:"check-no-project"},()=>{});cli.cwd=own;
   const c=(await p.rpc("SendMessage",start("native-fixture","native"))).task;assert.equal(c.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(c.metadata[URI].start.nativeId,thread);
   const d=(await p.rpc("SendMessage",start("uncertain-fixture","uncertain"))).task;assert.equal(d.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(d.metadata[URI].start.nativeId,thread);
   const e=(await p.rpc("SendMessage",start("bad-fixture","bad"))).task;assert.equal(e.status.state,"TASK_STATE_INPUT_REQUIRED");

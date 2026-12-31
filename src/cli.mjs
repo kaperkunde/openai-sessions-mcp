@@ -147,7 +147,7 @@ export async function tokenDefaultBranch(repo,token,run=fetch){
   return {branch:default_branch};
  }catch{return {reason:"unavailable"};}
 }
-export function cloudCommand({environmentId, threadId, projectRepo}) {
+export function cloudCommand({environmentId, threadId, projectRepo, noRepo}) {
   // The controller runs from private state, not the remote repository checkout.
   // The saved Cloud environment and native thread still select the remote target.
   if (threadId) {
@@ -158,6 +158,8 @@ export function cloudCommand({environmentId, threadId, projectRepo}) {
     if(environmentId!==undefined||typeof projectRepo!=="string"||!PROJECT_REPO.test(projectRepo))throw new CliFailure("invalid","Default Cloud project requires a valid GitHub owner/name and no saved environment");
     return ["exec","--cloud","--skip-git-repo-check","--json","-"];
   }
+  // Asked for by name: a start that lost its target is still refused below.
+  if(noRepo===true&&environmentId===undefined)return ["exec","--cloud","--skip-git-repo-check","--json","-"];
   if (typeof environmentId!=="string" || environmentId.length>200 || !CLOUD_ENV_ID.test(environmentId)) {
     throw new CliFailure("invalid","An explicitly configured saved Cloud environment is required");
   }
@@ -231,8 +233,10 @@ export class CloudCli {
     const args=cloudCommand(spec);
     let projectDir;
     try{
+      // The CLI takes the project from the origin of the directory it runs in; an
+      // empty one of its own gives it none, whatever this.cwd is.
+      if(!spec.threadId&&(spec.projectRepo||spec.noRepo))projectDir=mkdtempSync(join(tmpdir(),"codex-project-"));
       if(!spec.threadId&&spec.projectRepo){
-        projectDir=mkdtempSync(join(tmpdir(),"codex-project-"));
         const gitEnv={PATH:this.env.PATH??"/usr/bin:/bin",HOME:projectDir,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null"};
         try{
           execFileSync("git",["init","--quiet","--template="],{cwd:projectDir,env:gitEnv,stdio:"ignore",timeout:10000});

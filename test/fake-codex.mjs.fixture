@@ -27,6 +27,10 @@ prompt=prompt.split("\n\n---\n")[0];
 if(prompt==="check-default-project"){
  if(argv.includes("--env")||execFileSync("git",["remote","get-url","origin"],{encoding:"utf8"}).trim()!=="https://github.com/owner/other")process.exit(8);
 }
+if(prompt==="check-no-project"){
+ let origin=null;try{origin=execFileSync("git",["remote","get-url","origin"],{encoding:"utf8",stdio:["ignore","pipe","ignore"]});}catch{}
+ if(argv.includes("--env")||origin!==null)process.exit(8);
+}
 const thread="11111111-2222-4333-8444-555555555555";
 if(prompt==="git-preflight"){console.error("Not inside a trusted directory and --skip-git-repo-check was not specified. synthetic-secret-marker");process.exit(1);}
 if(prompt==="native"){console.error("Cloud thread "+thread+" is waiting for approval or user input. Open it in an interactive client to continue.");process.exit(1);}
