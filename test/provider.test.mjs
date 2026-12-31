@@ -288,6 +288,8 @@ test("process-level fake executable verifies JSONL, stdin, native handoff and un
   const p=new Provider({cli,environments});
   const a=(await p.rpc("SendMessage",start("real-fixture","hello"))).task;assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(a.artifacts[0].parts[0].text,"Result: hello");
   const b=(await p.rpc("SendMessage",message("r","resume",{contextId:a.contextId}))).task;assert.equal(b.artifacts[0].parts[0].text,"Result: resume");
+  const long="x".repeat(64000);
+  assert.equal((await p.rpc("SendMessage",start("long-fixture",long))).task.artifacts[0].parts[0].text,"Result: "+long);
   await assert.rejects(cli.run({environmentId:"saved_test",prompt:"git-preflight"},()=>assert.fail("preflight returned a Cloud event")),error=>{
    assert.equal(error.diagnostic,"Local Git-directory preflight failed");
    assert.equal(error.uncertain,true);

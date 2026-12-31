@@ -106,6 +106,27 @@ test("a start takes what Kaido sends; it, a follow-up and the views share the st
  }finally{await m.close();}
 });
 
+test("both doors hand Codex a text of 64,000 characters whole, and refuse one more",async()=>{
+ const cli=new Fake(),{url,ok,call,close}=await connected(cli);
+ const long="€".repeat(64000),target={repo:"owner/repo",branch:"main"};
+ // As UTF-8, which splits characters across chunks, or with each one escaped.
+ const a2a=async(text,escaped)=>{
+  const body=JSON.stringify({jsonrpc:"2.0",id:1,method:"SendMessage",params:{message:{messageId:"m"+text.length+escaped,role:"ROLE_USER",parts:[{text}],metadata:{[URI]:target}}}});
+  return (await fetch(new URL("/a2a",url),{method:"POST",headers:{authorization:"Bearer test-token"},body:escaped?body.replaceAll("€","\\u20ac"):body})).json();
+ };
+ const got=text=>assert.ok(cli.calls.at(-1).prompt.startsWith(text+"\n\n---\n"));
+ try{
+  assert.deepEqual((({task_chars,message_chars})=>[task_chars,message_chars])((await ok("provider_info")).limits),[64000,64000]);
+  const {session_id}=await ok("start_session",{...target,task:long});got(long);
+  await ok("send_message",{session_id,message:long});assert.ok(cli.calls.at(-1).prompt.startsWith(long));
+  for(const escaped of [false,true]){const {error}=await a2a(long,escaped);assert.equal(error,undefined);got(long);}
+  assert.equal(cli.calls.length,4);
+  assert.ok((await call("start_session",{...target,task:long+"€"})).isError);
+  assert.match((await a2a(long+"€",false)).error.message,/1–64000/);
+  assert.equal(cli.calls.length,4);
+ }finally{await close();}
+});
+
 test("shared MCP preserves omitted branch and starts default project without saved mapping",async()=>{
  const cli=new Fake(),m=await connected(cli);
  try{

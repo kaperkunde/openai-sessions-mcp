@@ -2,7 +2,7 @@
 
 An [Agent Sessions](https://github.com/kaperkunde/common-public/tree/main/packages/agent-sessions)
 provider with an OpenAI **managed Codex Cloud** backend, using the shared
-Agent Sessions 0.2.0 library. It serves:
+Agent Sessions 0.4.0 library. It serves:
 
 - **MCP** (Streamable HTTP) at `/mcp`, the way PCP and Kaido use it: one tool
   per job, so reads and writes are gated apart.
@@ -271,8 +271,9 @@ made other than a loopback test HTTP server.
 `test/packaged-install.sh IMAGE` installs a built image on an empty volume with
 the real CLI: it asks for the sign-in, a refused one can be retried, and a new
 container on the same volume carries on. It needs Docker and no account.
-`scripts/release.sh LOCAL_IMAGE REPOSITORY COMMIT` is what the publish job runs;
-CI runs it on every pull request too, against a throwaway local registry.
+The publish job releases with `kk-service-release` from `@kaperkunde/config`, with
+that install as its check; CI does the same on every pull request, against a
+throwaway local registry.
 
 Not covered by tests, because they need a signed-in account: a completed
 sign-in, a live Cloud start and resume, and how a native prompt is worded. Check
