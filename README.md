@@ -60,7 +60,7 @@ environments to repositories and branches.
   codex exec --cloud --env SAVED_ENV --json - ; and
   codex exec resume --cloud --json THREAD_UUID - .
 - Omit branch to let Codex provision a GitHub repository in the default Cloud environment; explicit branches still require an exact saved environment
-  mapping (including requested repo and branch). The default path uses only a temporary empty Git directory with a credential-free origin; no local source clone. The remote service chooses the repository default branch. For an explicit branch without a saved mapping, the public GitHub HEAD must match exactly (credential-free HTTPS, strict timeout, no redirects); private/unknown/nondefault still refuse. Public default selection is not branch-pinned, so verify remote checkout before broader automatic use. The MCP path requires the shared protocol release that preserves omitted branches.
+  mapping (including requested repo and branch). The default path uses only a temporary empty Git directory with a credential-free origin; no local source clone. The remote service chooses the repository default branch. For an explicit branch without a saved mapping, GitHub's default branch must match exactly: first by the public HEAD (credential-free HTTPS, strict timeout, no redirects), then, for a private repository, by GitHub's repository metadata read with the optional SESSIONS_GITHUB_TOKEN. A default that could not be verified and a branch that is not the default are refused, each with its own reason; a caller's word is never taken for it. Default selection is not branch-pinned, so verify remote checkout before broader automatic use. The MCP path requires the shared protocol release that preserves omitted branches.
 - The child process gets an allowlisted environment and an explicit
   CODEX_HOME. API keys, access/workload tokens and unrelated connector
   credentials are not forwarded. A separate codex login status must
@@ -134,7 +134,7 @@ The repository's CI runs fixtures and verifies the real nonroot
 container entrypoint before publishing a commit-tagged GHCR image. Deploy the
 published **digest**, not a mutable tag. It bundles official CLI 0.180.0 via
 an integrity-locked npm dependency, and runs as the nonroot `node` user.
-No PAT, personal credentials, workspace tokens, or API keys belong in CI,
+No PAT (but the optional read-only `SESSIONS_GITHUB_TOKEN` below), personal credentials, workspace tokens, or API keys belong in CI,
 the Docker image, or normal provider environment variables.
 
 PCP service proposal:
@@ -162,6 +162,13 @@ PCP service proposal:
   the exact full saved Cloud configuration ID as nativeId (optional, defaults to id).
   When set, it is the allowlist; otherwise `/data/config.json` is (empty at
   first: no work can be submitted until a verified mapping is configured).
+- `SESSIONS_GITHUB_TOKEN` is an optional secret: a fine-grained GitHub token with
+  only **Metadata: read**, limited to the repositories sessions may use. With it,
+  a start may name a private repository's default branch without a saved
+  environment. It is sent only to `api.github.com`, only after the public lookup
+  failed, and is never passed to Codex or git, stored, logged or returned. It
+  gives Codex Cloud no access: that is the workspace's own GitHub connection.
+  Without it, leave the branch out to start on a private repository's default.
 - The service is single-instance (one writer). Keep its volume through
   image upgrades. An ordinary OpenAI sign-in persists across restarts.
 

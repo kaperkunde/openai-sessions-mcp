@@ -98,7 +98,7 @@ export function main(){
  return serve(c,token);
 }
 export function serve(c,token){
- const cli=new CloudCli({binary:c.codexBinary??"codex",codexHome:resolve(c.codexHome),cwd:c.cwd,timeoutMs:c.timeoutMs});
+ const cli=new CloudCli({binary:c.codexBinary??"codex",codexHome:resolve(c.codexHome),cwd:c.cwd,timeoutMs:c.timeoutMs,githubToken:process.env.SESSIONS_GITHUB_TOKEN});
  const provider=new Provider({cli,environments:c.environments,store:new Store(resolve(c.stateFile))});
  const port=c.port??8080,host=c.host??"127.0.0.1";
  if(host!=="127.0.0.1"&&host!=="::1"&&!c.allowRemote)throw Error("Remote bind requires explicit allowRemote; configure TLS separately");

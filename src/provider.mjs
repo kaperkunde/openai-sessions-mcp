@@ -13,6 +13,8 @@ export const VERSION=pkg.version;
 /** Where this provider's own fields go in _meta: not part of the protocol. */
 export const CODEX_META="gg.pcp/codex";
 export const CODEX_URL="https://chatgpt.com/codex";
+/** A start on a verified default branch in the default Cloud project. */
+export const DEFAULT_NOTE="The named branch matched the repository's default before launch; the native checkout is not branch-pinned. Verify it in Codex Cloud.";
 export const S=Object.fromEntries(["SUBMITTED","WORKING","COMPLETED","FAILED","INPUT_REQUIRED","AUTH_REQUIRED","CANCELED"].map(k=>[k,"TASK_STATE_"+k]));
 const terminal=new Set([S.COMPLETED,S.FAILED,S.CANCELED]);
 const running=new Set([S.SUBMITTED,S.WORKING]);
@@ -25,6 +27,12 @@ const no=m=>new RpcError(-32601,m);
 const missing=()=>new RpcError(-32001,"Task or session not found");
 const ID=/^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/;
 const DEFAULT_ID="codex_default";
+/** Why a default branch is not known, by the reason cli.defaultBranch gave. */
+const UNVERIFIED={
+ no_token:"it is not public on GitHub (or GitHub did not answer), and this service has no GitHub token to look up private repositories (SESSIONS_GITHUB_TOKEN).",
+ denied:"it is not public on GitHub, and this service's GitHub token was refused, or has no access to a repository of that name.",
+ unavailable:"GitHub did not answer the lookup. Try again later.",
+};
 const nativeEnv=e=>e.project?undefined:e.nativeId??e.id;
 const REPO=/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const keys=(obj,allowed,label)=>{if(obj===undefined)return; if(!obj||typeof obj!=="object"||Array.isArray(obj))throw bad(label+" must be an object"); for(const k of Object.keys(obj))if(!allowed.includes(k))throw bad("Unknown "+label+" field: "+k);};
@@ -108,25 +116,25 @@ export class Provider{
  environmentList(limit){return [...this.environments.map(e=>({id:e.id,name:e.name??e.repo+"@"+e.branch,kind:"codex_cloud"})),{id:DEFAULT_ID,name:"Default Cloud project (repository default branch)",kind:"codex_cloud"}].slice(0,limit);}
 
  /* Turns. */
- env(meta){
-   if(!meta.repo)return null;
-   const matches=this.environments.filter(e=>e.repo.toLowerCase()===meta.repo.toLowerCase()&&(meta.branch===undefined||e.branch===meta.branch)&&(!meta.environmentId||e.id===meta.environmentId));
-   if(matches.length===1)return matches[0];
-   if(matches.length>1)throw new Refusal("Multiple saved Cloud environments match; choose an environment id.");
-   if(meta.branch!==undefined||meta.environmentId&&meta.environmentId!==DEFAULT_ID)throw new Refusal("Choose a saved Cloud environment configured for this exact repository and branch (list_environments); automatic projects cannot select an explicit branch.");
-   if(!PROJECT_REPO.test(meta.repo))throw new Refusal("Default Cloud project requires a valid GitHub owner/name.");
-   return {id:DEFAULT_ID,repo:meta.repo,project:true};
- }
- // An explicit branch may use the native default project only if the
- // public forge resolves its current HEAD to exactly that branch. No private
- // credentials, nondefault substitution or branch pin claim.
+ /**
+  * Where a start runs: the one saved environment that matches, else the default
+  * Cloud project. That one cannot be told a branch, so a named branch must be
+  * exactly the default GitHub gives now: verified here, never taken from the
+  * caller, and not a pin of the native checkout.
+  */
  async resolveEnv(meta){
-   if(!meta.repo||meta.branch===undefined||meta.environmentId&&meta.environmentId!==DEFAULT_ID)return this.env(meta);
-   const matches=this.environments.filter(e=>e.repo.toLowerCase()===meta.repo.toLowerCase()&&e.branch===meta.branch&&(!meta.environmentId||e.id===meta.environmentId));
-   if(matches.length||!PROJECT_REPO.test(meta.repo))return this.env(meta);
-   const verified=await this.cli.publicDefaultBranch?.(meta.repo);
-   if(verified!==meta.branch)throw new Refusal("Choose a saved Cloud environment configured for this exact repository and branch (list_environments); public default branch could not be verified or differs from the requested branch.");
-   return {id:DEFAULT_ID,repo:meta.repo,branch:verified,project:true,projectDefaultVerified:true};
+   if(!meta.repo)return null;
+   const {repo,branch,environmentId}=meta;
+   const matches=this.environments.filter(e=>e.repo.toLowerCase()===repo.toLowerCase()&&(branch===undefined||e.branch===branch)&&(!environmentId||e.id===environmentId));
+   if(matches.length===1)return matches[0];
+   if(matches.length>1)throw new Refusal("Multiple saved Cloud environments match; choose an environment id (list_environments).");
+   if(environmentId&&environmentId!==DEFAULT_ID)throw new Refusal("No saved Cloud environment of that id is configured for this exact repository and branch: choose one from list_environments, or leave the environment out.");
+   if(!PROJECT_REPO.test(repo))throw new Refusal("Default Cloud project requires a valid GitHub owner/name.");
+   if(branch===undefined)return {id:DEFAULT_ID,repo,project:true};
+   const found=await this.cli.defaultBranch?.(repo);
+   if(!found?.branch)throw new Refusal("The repository's default branch could not be verified: "+(UNVERIFIED[found?.reason]??UNVERIFIED.unavailable)+" Nothing was submitted. Leave the branch out to start on the repository's default branch, or use a saved Cloud environment for this exact repository and branch.");
+   if(found.branch!==branch)throw new Refusal("The branch asked for is not the repository's default branch, and no saved Cloud environment is configured for this exact repository and branch (list_environments). Codex cloud's default project starts only on the default branch. Nothing was submitted.");
+   return {id:DEFAULT_ID,repo,branch,project:true,projectDefaultVerified:true};
  }
  create(env,title){
   const s={id:randomUUID(),seq:0,lastEnd:0,createdAt:now(),title,updatedAt:now(),...(env?{repo:env.repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env),projectRepo:env.project?env.repo:undefined,projectDefaultVerified:env.projectDefaultVerified===true}:{})};this.d.sessions[s.id]=s;return s;
@@ -139,7 +147,7 @@ export class Provider{
   return null;
  }
  event(s,t,kind,text,outcome){const event={seq:++s.seq,at:now(),kind,...(text!==undefined?{text}:{}),...(outcome!==undefined?{outcome}:{})};t.events.push(event);return event;}
- noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:CODEX_URL,title:s.title,environmentId:s.environmentId,launchId:null,repos:[s.repo],branch:s.branch,connectors:[],listed:true,note:s.projectDefaultVerified?"Public default branch matched before launch; native checkout is not branch-pinned. Verify the checkout in Codex Cloud.":"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
+ noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:CODEX_URL,title:s.title,environmentId:s.environmentId,launchId:null,repos:[s.repo],branch:s.branch,connectors:[],listed:true,note:s.projectDefaultVerified?DEFAULT_NOTE:"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
  newTask(s,text,messageId){
   const id=s.id+":"+(s.lastEnd??0);const t={id,contextId:s.id,status:{state:S.SUBMITTED,timestamp:now()},history:[{messageId,role:"ROLE_USER",contextId:s.id,taskId:id,parts:[{text}]}],artifacts:[],metadata:{},request:{text},events:[]};
   this.event(s,t,"user",text);this.d.tasks[id]=t;s.lastTask=id;s.updatedAt=now();delete s.interruptAsked;return t;
@@ -197,7 +205,10 @@ export class Provider{
    if(this.locks.has(s.id))throw bad("Session is already working");
    if(t.wait==="repo"){
     let repo=meta.repo,branch=meta.branch;if(!repo){const match=/^([\w.-]+\/[\w.-]+)(?:@(.+))?$/.exec(text.trim());if(!match)throw bad("Reply with owner/name or owner/name@branch");repo=match[1];branch=match[2];}
-    const selected={...t.request.meta,...meta,repo,...(branch?{branch}:{})};const env=await this.resolveEnv(selected);Object.assign(s,{repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env),projectRepo:env.project?env.repo:undefined,projectDefaultVerified:env.projectDefaultVerified===true});t.wait=undefined;
+    const selected={...t.request.meta,...meta,repo,...(branch?{branch}:{})};const env=await this.resolveEnv(selected);
+    // The lookup takes time: the same reply, or another, may have started it meanwhile.
+    if(t.wait!=="repo")return this.send(p);
+    Object.assign(s,{repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env),projectRepo:env.project?env.repo:undefined,projectDefaultVerified:env.projectDefaultVerified===true});t.wait=undefined;
    } else if(t.wait==="auth") {
     if(Object.keys(meta).length)throw bad("Retry the held request without changing its environment");
     t.request.text=text;this.event(s,t,"user",text);t.history.push({messageId:m.messageId,role:"ROLE_USER",contextId:s.id,taskId:t.id,parts:[{text}]});
@@ -208,6 +219,8 @@ export class Provider{
     t=this.newTask(s,text,m.messageId);
   }else{
     const env=await this.resolveEnv(meta);
+    // A repeat of this message may have started it during the lookup.
+    if(this.d.messages[key])return this.send(p);
     s=this.create(env,meta.title??text.slice(0,100));t=this.newTask(s,text,m.messageId);
     if(!env){t.wait="repo";t.request.meta=meta;status(t,S.INPUT_REQUIRED,"Which GitHub repository should this work in? Reply with owner/name or owner/name@branch.");}
   }

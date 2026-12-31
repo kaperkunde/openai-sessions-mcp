@@ -29,7 +29,7 @@ test("packaged process persists configuration and task state; exposes redacted a
  let child,output="",base;
  const start=async()=>{
   const reservation=httpServer();reservation.listen(0,"127.0.0.1");await once(reservation,"listening");const port=reservation.address().port;await new Promise(r=>reservation.close(r));
-  child=spawn(process.execPath,["src/container.mjs"],{env:{PATH:process.env.PATH,HOME:data,SESSIONS_DATA_DIR:data,SESSIONS_PORT:String(port),SESSIONS_BIND:"127.0.0.1",SESSIONS_CODEX_BINARY:binary,SESSIONS_ENVIRONMENTS_JSON:JSON.stringify(envs),A2A_TOKEN:token,OPENAI_API_KEY:fake,CODEX_ACCESS_TOKEN:fake},stdio:["ignore","pipe","pipe"]});
+  child=spawn(process.execPath,["src/container.mjs"],{env:{PATH:process.env.PATH,HOME:data,SESSIONS_DATA_DIR:data,SESSIONS_PORT:String(port),SESSIONS_BIND:"127.0.0.1",SESSIONS_CODEX_BINARY:binary,SESSIONS_ENVIRONMENTS_JSON:JSON.stringify(envs),A2A_TOKEN:token,OPENAI_API_KEY:fake,SESSIONS_GITHUB_TOKEN:fake,CODEX_ACCESS_TOKEN:fake},stdio:["ignore","pipe","pipe"]});
   output="";
   for(const s of [child.stdout,child.stderr])s.on("data",b=>output+=b);
   base="http://127.0.0.1:"+port;
@@ -43,7 +43,7 @@ test("packaged process persists configuration and task state; exposes redacted a
  const stop=async()=>{if(child?.exitCode===null){child.kill("SIGTERM");await once(child,"close");}};
  const rpc=async(method,params)=>await (await fetch(base+"/a2a",{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:"fixture",method,params})})).json();
  try{
-  const fixture=(await readFile(new URL("./fake-codex.mjs.fixture",import.meta.url),"utf8")).replace('if(argv.join(" ")==="login status"){console.log("Logged in using ChatGPT");process.exit(0);}', 'if(argv.join(" ")==="login status"){if(process.env.OPENAI_API_KEY||process.env.CODEX_ACCESS_TOKEN||process.env.A2A_TOKEN)process.exit(9);console.log("Logged in using ChatGPT");process.exit(0);}');
+  const fixture=(await readFile(new URL("./fake-codex.mjs.fixture",import.meta.url),"utf8")).replace('if(argv.join(" ")==="login status"){console.log("Logged in using ChatGPT");process.exit(0);}', 'if(argv.join(" ")==="login status"){if(process.env.OPENAI_API_KEY||process.env.CODEX_ACCESS_TOKEN||process.env.A2A_TOKEN||process.env.SESSIONS_GITHUB_TOKEN)process.exit(9);console.log("Logged in using ChatGPT");process.exit(0);}');
   await writeFile(binary,fixture,{mode:0o700});
   await start();
   assert.deepEqual(await (await fetch(base+"/health")).json(),{status:"ok"});
