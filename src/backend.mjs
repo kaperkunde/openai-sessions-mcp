@@ -4,7 +4,7 @@
 // the title kept here: only Codex's interactive UI can rename the Cloud thread.
 import {randomUUID} from "node:crypto";
 import {BackendFailure,markStarted,Refusal,SignedOut} from "@kaperkunde/agent-sessions";
-import {CODEX_URL,DEFAULT_NOTE,LIST_NOTE,S,VERSION} from "./provider.mjs";
+import {sessionUrl,DEFAULT_NOTE,LIST_NOTE,S,VERSION} from "./provider.mjs";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** startWaitMs: how long a start or send waits for Cloud's first word. */
@@ -73,7 +73,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
     if(t.wait==="auth"||t.status.state===S.FAILED)throw e;
     throw markStarted(e,s.id);
    }
-   return {sessionId:s.id,url:CODEX_URL,title:s.title,environmentId:env.id,launchId:null,repos:[env.repo],connectors:[],listed:true,note:[note,env.projectDefaultVerified?DEFAULT_NOTE:null].filter(Boolean).join(" ")||null};
+   return {sessionId:s.id,url:sessionUrl(s.threadId),title:s.title,environmentId:env.id,launchId:null,repos:[env.repo],connectors:[],listed:true,note:[note,env.projectDefaultVerified?DEFAULT_NOTE:null].filter(Boolean).join(" ")||null};
   },
   titles:{async set(id,title){provider.rename(provider.session(id),title);}},
   environments:{async list(limit){return provider.environmentList(limit);}},

@@ -242,7 +242,14 @@ common cross-provider environment management extension.
 ## Identity, retry and state
 
 The local UUID is the session/context ID; the official Cloud UUID is
-returned as metadata[extension].start.threadId. Each task is one turn:
+returned as `session.native_id` by MCP `get_session` and as
+`metadata[extension].start.nativeId` by A2A. MCP `start_session`, `get_session`
+and A2A start metadata link to `https://chatgpt.com/local/<native UUID>`.
+Open the link while signed in to the same ChatGPT account. If the CLI has
+yet to report the native UUID, MCP returns `https://chatgpt.com/codex`.
+Read `get_session` again after the thread starts for the direct link.
+
+Each task is one turn:
 sessionId:seq-of-previous-turn-end (first sequence zero). The store
 writes the context, task, exact request hash and observed user/assistant/result
 events before/while running. Repeated identical messages do not submit
@@ -256,8 +263,7 @@ failure can be retried after sign-in; an ambiguous start cannot. Native
 input-required and uncertain turns remain locked to further automatic
 work; inspect and resolve the native thread manually. A later adapter should
 offer documented read/reconcile to resume these safely; this one cannot.
-There is no pretend native history enumeration or invented native URL:
-the generic Codex Cloud address and exact thread ID are given separately.
+The provider lists only sessions it started.
 
 ## Verification
 

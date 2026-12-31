@@ -43,6 +43,7 @@ test("start, resume same native thread, event status, task identity and idempote
  const cli=new Fake(),p=new Provider({cli,environments});
  let a=(await p.rpc("SendMessage",start())).task;
  assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(a.id,a.contextId+":0");
+ assert.equal(a.metadata[URI].start.url,"https://chatgpt.com/local/"+thread);
  assert.equal(a.metadata[URI].start.nativeId,thread);assert.equal(a.artifacts[0].parts[0].text,"Done");
  assert.equal(a.history.filter(m=>m.role==="ROLE_AGENT").length,1);
  let duplicate=(await p.rpc("SendMessage",start())).task;
