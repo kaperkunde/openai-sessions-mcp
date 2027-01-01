@@ -372,3 +372,16 @@ test("the sign-in drives codex login, and takes only its own pasted address",asy
   assert.deepEqual((await readdir(home)).filter(n=>n.startsWith("signin-")),[]);
  }finally{signin.close();await rm(home,{recursive:true,force:true});}
 });
+
+test("a lost turn reads as stalled over MCP, and its session takes a message",async()=>{
+ const cli=new Fake();cli.run=async(_spec,emit)=>{emit({type:"thread.started",thread_id:thread});await new Promise(r=>setTimeout(r,200));throw new CliFailure("timeout","too long",true);};
+ const m=await connected(cli);
+ try{
+  const {session_id}=await m.ok("start_session",{repo:"owner/repo",task:"long work",title:"Long"});
+  assert.equal((await m.ok("session_status",{session_id})).state,"working");await new Promise(r=>setTimeout(r,400));
+  const s=await m.ok("session_status",{session_id});assert.equal(s.state,"stalled");assert.match(s.pending_note,/Once Codex cloud has finished, send a message/);
+  delete cli.run;
+  await m.ok("send_message",{session_id,message:"how did it end?"});
+  const after=await m.ok("session_status",{session_id});assert.equal(after.state,"waiting");assert.equal(after.messages[0].text,"Done: how did it end?");
+ }finally{await m.close();}
+});
