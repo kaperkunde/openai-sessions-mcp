@@ -2,7 +2,7 @@
 
 An [Agent Sessions](https://github.com/kaperkunde/common-public/tree/main/packages/agent-sessions)
 provider with an OpenAI **managed Codex Cloud** backend, using the shared
-Agent Sessions 0.4.0 library. It serves:
+Agent Sessions 0.5.0 library. It serves:
 
 - **MCP** (Streamable HTTP) at `/mcp`, the way PCP and Kaido use it: one tool
   per job, so reads and writes are gated apart.
@@ -16,7 +16,7 @@ Both are behind the same bearer token and share one session store.
 
 | Tool | Tier | What Codex does |
 | --- | --- | --- |
-| `provider_info` | read | `codex_cloud`; capabilities `environments`, `usage.plan`, `rename`, `signin`; `extra_repos` limit 0 |
+| `provider_info` | read | `codex_cloud`; capabilities `environments`, `usage.plan`, `rename`, `signin`, `optional_repo`; `extra_repos` limit 0 |
 | `list_sessions` | read | Only sessions started through this service |
 | `get_session` | read | Last observed, not a live Cloud poll; `branch` is the branch the session pushed, compared on GitHub ([below](#the-branch-a-session-pushed)) |
 | `session_status` | read | State, events and replies of those sessions |
@@ -24,7 +24,7 @@ Both are behind the same bearer token and share one session store.
 | `list_environments` | read | Saved environment bindings plus the default GitHub project option |
 | `login_status` | read | Whether the CLI's ChatGPT login is there |
 | `start_session` | write | One repository, saved environment or default Cloud project, or [no repository](#repositories-and-branches); `connectors` only `false` |
-| `send_message` | write | Only once the previous turn is confirmed complete |
+| `send_message` | write | Only once the previous turn is confirmed complete, or [lost](#turns-this-service-lost) |
 | `interrupt_session` | write | Always `acknowledged: false`: Codex Cloud cannot cancel |
 | `rename_session` | write | The title this service keeps and lists; the thread's name in Codex Cloud stays |
 | `login_start` | write | Starts `codex login` and answers its address |
@@ -63,6 +63,24 @@ repository's events, which GitHub publishes minutes to hours late and not
 always. It cannot show what is on the branch, so that stays unverified; whoever
 can read the repository can compare it. Adding **Contents: read** is optional,
 and shows both at once.
+
+### Turns this service lost
+
+A turn is followed only while the CLI that started it runs, for at most 12 hours
+(`timeoutMs` in a source install's config). CLI 0.180.0 cannot attach to a
+running turn or read a thread again without sending it a message. So after a
+restart, or past that limit, `session_status` says `stalled`, with a
+`pending_note` that says why and what to do:
+
+| What happened | What to do |
+| --- | --- |
+| The turn was submitted, and Cloud had named its thread | Look at the thread (`url`) or the pushed `branch`. Once Cloud has finished, `send_message` goes on in the same thread, and its answer is read as usual |
+| The turn may have been submitted, but Cloud had not named its thread | Look in Codex Cloud before starting another session: this one cannot go on |
+| The service stopped before it submitted the message | Send it again, or start again if it was the first |
+
+Nothing is sent again by itself, and the lost turn's own last message is not
+fetched: ask for it in the next message. A message that Cloud does not confirm
+after a lost turn leaves the session `stalled`, so it can be tried again later.
 
 ## Installing
 
@@ -148,6 +166,10 @@ Git directory with a credential-free origin; no source is cloned here.
 `/data` holds the CLI's login (`codex/`), the sessions (`state/`) and
 `config.json`. Keep it, and an upgrade or reinstall needs no new sign-in and no
 new settings. One instance writes to it at a time. Keep backups private.
+
+Update when no session is `working`: a restart ends the CLIs that follow running
+turns. Cloud goes on with them, but their sessions then say
+[`stalled`](#turns-this-service-lost).
 
 The image runs as the nonroot `node` user and bundles the official CLI 0.180.0
 through an integrity-locked dependency. CI installs it on an empty volume before
@@ -262,10 +284,11 @@ twice. State file and directory use private permissions; keep backups private
 because requested work, replies and repository identifiers are persisted.
 The draft does not store raw CLI stderr, tool events or credential contents.
 
-On a restart while submission/completion was uncertain, the task remains
-INPUT_REQUIRED and is never restarted automatically. A preflight auth
+On a restart while submission/completion was uncertain, the task becomes
+INPUT_REQUIRED (FAILED when nothing was submitted yet) and is never restarted
+automatically; its context [takes a new message](#turns-this-service-lost). A preflight auth
 failure can be retried after sign-in; an ambiguous start cannot. Native
-input-required and uncertain turns remain locked to further automatic
+input-required and otherwise uncertain turns remain locked to further automatic
 work; inspect and resolve the native thread manually. A later adapter should
 offer documented read/reconcile to resume these safely; this one cannot.
 The provider lists only sessions it started.

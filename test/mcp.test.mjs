@@ -61,7 +61,7 @@ test("/mcp needs the bearer and serves only what Codex has, reads apart from wri
    ["start_session",false],["send_message",false],["interrupt_session",false],
    ["list_environments",true],["plan_usage",true],["rename_session",false],["login_status",true],["login_start",false],["login_finish",false],["setup_status",true],
   ]);
-  assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","usage.plan","rename","signin"]);
+  assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","usage.plan","rename","signin","optional_repo"]);
   const usage=await m.ok("plan_usage");assert.equal(usage.five_hour.used_percent,12);assert.equal(usage.weekly[0].key,"seven_day");assert.equal(usage.extra_usage.enabled,false);
   assert.deepEqual((await m.ok("list_environments")).environments,[{id:"saved_test",name:"owner/repo@main",kind:"codex_cloud"},{id:"codex_default",name:"Default Cloud project (repository default branch)",kind:"codex_cloud"}]);
  }finally{await m.close();}
@@ -123,9 +123,10 @@ test("a start without a repository runs in no project, and says that none comes 
   assert.deepEqual((await m.ok("list_sessions")).sessions.map(s=>[s.id,s.repo]),[[session_id,null]]);
   assert.deepEqual((await m.ok("start_session",{task:"x",environment_id:"codex_default"})).repos,[]);
   const sent=cli.calls.length;
-  for(const [asked,why] of [[{branch:"main"},/name the repository too/],[{environment_id:"saved_test"},/belongs to its repository/],[{repo:"none"},/owner\/name/],[{task:" "},/say what to do/],[{extra_repos:["owner/other"]},/extra_repos/]]){
+  for(const [asked,why] of [[{branch:"main"},/give repo too/],[{environment_id:"saved_test"},/belongs to its repository/],[{repo:"none"},/owner\/name/],[{task:" "},/say what to do/],[{extra_repos:["owner/other"]},/extra_repos/]]){
    const r=await m.call("start_session",{task:"x",...asked});assert.ok(r.isError);assert.match(r.content[0].text,why);
   }
+  assert.equal(m.code(await m.call("start_session",{task:"x",branch:"main"})),"refused");
   assert.equal(cli.calls.length,sent);
  }finally{await m.close();}
 });
@@ -370,4 +371,17 @@ test("the sign-in drives codex login, and takes only its own pasted address",asy
   assert.equal(await onFile(),"second");
   assert.deepEqual((await readdir(home)).filter(n=>n.startsWith("signin-")),[]);
  }finally{signin.close();await rm(home,{recursive:true,force:true});}
+});
+
+test("a lost turn reads as stalled over MCP, and its session takes a message",async()=>{
+ const cli=new Fake();cli.run=async(_spec,emit)=>{emit({type:"thread.started",thread_id:thread});await new Promise(r=>setTimeout(r,200));throw new CliFailure("timeout","too long",true);};
+ const m=await connected(cli);
+ try{
+  const {session_id}=await m.ok("start_session",{repo:"owner/repo",task:"long work",title:"Long"});
+  assert.equal((await m.ok("session_status",{session_id})).state,"working");await new Promise(r=>setTimeout(r,400));
+  const s=await m.ok("session_status",{session_id});assert.equal(s.state,"stalled");assert.match(s.pending_note,/Once Codex cloud has finished, send a message/);
+  delete cli.run;
+  await m.ok("send_message",{session_id,message:"how did it end?"});
+  const after=await m.ok("session_status",{session_id});assert.equal(after.state,"waiting");assert.equal(after.messages[0].text,"Done: how did it end?");
+ }finally{await m.close();}
 });

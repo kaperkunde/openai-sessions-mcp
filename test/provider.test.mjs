@@ -3,7 +3,7 @@ import {execFileSync} from "node:child_process";
 import {planFixture} from "./usage-fixture.mjs";
 import assert from "node:assert/strict";
 import {Provider,Store,URI} from "../src/provider.mjs";
-import {CloudCli,CliFailure,cloudCommand,isolatedEnv,cloudFailureCategory,publicDefaultBranch,tokenDefaultBranch,tokenPushState,judgeChange,parsePublicDefaultHead} from "../src/cli.mjs";
+import {CloudCli,CliFailure,TURN_TIMEOUT_MS,cloudCommand,isolatedEnv,cloudFailureCategory,publicDefaultBranch,tokenDefaultBranch,tokenPushState,judgeChange,parsePublicDefaultHead} from "../src/cli.mjs";
 import {createServer} from "../src/server.mjs";
 const thread="11111111-2222-4333-8444-555555555555";
 const environments=[{id:"saved_test",repo:"owner/repo",branch:"main"}];
@@ -265,6 +265,63 @@ test("restart reconciles active task conservatively, preserves persisted message
  await p2.rpc("SendMessage",params);assert.equal(newCli.calls.length,0);
  release();
 });
+/** The store as the next start of the service reads it. */
+const reopened=store=>{const next=new Store();next.data=structuredClone(store.data);return next;};
+const at=async(p,id)=>{const r=await p.rpc("sessions/status",{sessionId:id});return [r.state,r.pendingNote];};
+/** A turn that runs on Cloud when the service stops. */
+async function interrupted(run){
+ const store=new Store(),cli=new Fake();cli.run=run;
+ const p=new Provider({cli,environments,store}),params=start();params.configuration.returnImmediately=true;
+ const {task}=await p.rpc("SendMessage",params);await new Promise(r=>setTimeout(r,5));
+ return {store,task,id:task.contextId};
+}
+const running=async(_spec,emit)=>{emit({type:"thread.started",thread_id:thread});emit({type:"item.completed",item:{type:"agent_message",id:"first",text:"Working on it"}});return new Promise(()=>{});};
+test("a turn lost to a restart is stalled, and its session goes on in the same thread",async()=>{
+ const {store,task,id}=await interrupted(running);
+ const cli=new Fake(),p=new Provider({cli,environments,store:reopened(store)});
+ let [state,note]=await at(p,id);assert.equal(state,"stalled");assert.match(note,/restarted while the turn ran.*send a message/);
+ assert.equal((await p.rpc("sessions/get",{sessionId:id})).session.connectionStatus,"disconnected");
+ assert.equal(cli.calls.length,0);
+ const next=(await p.rpc("SendMessage",message("m2","how did it end?",{contextId:id}))).task;
+ assert.equal(next.status.state,"TASK_STATE_COMPLETED");assert.equal(cli.calls.length,1);assert.equal(cli.calls[0].threadId,thread);
+ assert.equal((await at(p,id))[0],"waiting");
+ // The lost turn keeps its own task and what was heard of it.
+ assert.notEqual(next.id,task.id);assert.match(JSON.stringify(await p.rpc("GetTask",{id:task.id})),/Working on it/);
+});
+test("a message Cloud does not take after a lost turn can be tried again",async()=>{
+ const {store,id}=await interrupted(running);
+ const cli=new Fake(),p=new Provider({cli,environments,store:reopened(store)});
+ cli.fail="before-id";await p.rpc("SendMessage",message("m2","go on",{contextId:id}));
+ let [state,note]=await at(p,id);assert.equal(state,"stalled");assert.match(note,/may still be busy/);
+ // Also with a refusal in between, which submits nothing.
+ cli.planUsage=async()=>{throw Error("no");};await p.rpc("SendMessage",message("m3","go on",{contextId:id}));delete cli.planUsage;
+ await p.rpc("SendMessage",message("m4","go on",{contextId:id}));assert.equal((await at(p,id))[0],"stalled");
+ cli.fail=null;await p.rpc("SendMessage",message("m5","go on",{contextId:id}));assert.equal((await at(p,id))[0],"waiting");
+});
+test("a restart before the submission, or before Cloud named the thread, says so",async()=>{
+ const unnamed=await interrupted(()=>new Promise(()=>{}));
+ let p=new Provider({cli:new Fake(),environments,store:reopened(unnamed.store)});
+ let [state,note]=await at(p,unnamed.id);assert.equal(state,"stalled");assert.match(note,/cannot go on/);
+ await assert.rejects(p.rpc("SendMessage",message("m2","go on",{contextId:unnamed.id})),/cannot go on/);
+ // Stopped during the checks: a first turn, and a later one.
+ const store=new Store(),cli=new Fake(),before=new Provider({cli,environments,store});
+ const {task}=await before.rpc("SendMessage",start());cli.auth=()=>new Promise(()=>{});
+ for(const params of [message("m2","go on",{contextId:task.contextId}),start("other")])await before.rpc("SendMessage",{...params,configuration:{returnImmediately:true}});
+ const first=Object.keys(store.data.sessions).find(x=>x!==task.contextId);
+ p=new Provider({cli:new Fake(),environments,store:reopened(store)});
+ [state,note]=await at(p,first);assert.equal(state,"stalled");assert.match(note,/nothing was\. Start a new session/);
+ [state,note]=await at(p,task.contextId);assert.equal(state,"stalled");assert.match(note,/nothing was\. Send it again/);
+ assert.equal((await p.rpc("SendMessage",message("m3","go on",{contextId:task.contextId}))).task.status.state,"TASK_STATE_COMPLETED");
+});
+test("a session an earlier version locked at a restart takes a message again; other uncertain ones do not",async()=>{
+ const {store,id}=await interrupted(running);
+ const [t]=Object.values(store.data.tasks);t.wait="uncertain";
+ const text=words=>{t.status={state:"TASK_STATE_INPUT_REQUIRED",message:{parts:[{text:words}]}};return new Provider({cli:new Fake(),environments,store:reopened(store)});};
+ assert.equal((await at(text("Cloud work may be submitted or incomplete."),id))[0],"unknown");
+ const p=text("Provider restarted while Cloud work may have been submitted. Inspect the native Cloud thread; no retry will be attempted.");
+ assert.equal((await at(p,id))[0],"stalled");
+ assert.equal((await p.rpc("SendMessage",message("m2","go on",{contextId:id}))).task.status.state,"TASK_STATE_COMPLETED");
+});
 test("HTTP agent card, authenticated A2A RPC endpoints, honest capabilities",async()=>{
  const p=new Provider({cli:new Fake(),environments});
  const server=createServer({provider:p,token:"test-token",publicUrl:"http://example.test/a2a"});
@@ -307,6 +364,13 @@ test("process-level fake executable verifies JSONL, stdin, native handoff and un
   const c=(await p.rpc("SendMessage",start("native-fixture","native"))).task;assert.equal(c.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(c.metadata[URI].start.nativeId,thread);
   const d=(await p.rpc("SendMessage",start("uncertain-fixture","uncertain"))).task;assert.equal(d.status.state,"TASK_STATE_INPUT_REQUIRED");assert.equal(d.metadata[URI].start.nativeId,thread);
   const e=(await p.rpc("SendMessage",start("bad-fixture","bad"))).task;assert.equal(e.status.state,"TASK_STATE_INPUT_REQUIRED");
+  // A turn past the limit, which by default is longer than a client waits.
+  assert.equal(new CloudCli({codexHome:directory}).timeoutMs,TURN_TIMEOUT_MS);assert.equal(TURN_TIMEOUT_MS,12*60*60*1000);
+  cli.timeoutMs=1500;
+  const f=(await p.rpc("SendMessage",start("long-turn","hang"))).task;
+  const late=await p.rpc("sessions/status",{sessionId:f.contextId});assert.equal(late.state,"stalled");assert.match(late.pendingNote,/longer than this service follows one/);
+  cli.timeoutMs=10000;
+  assert.equal((await p.rpc("SendMessage",message("after-long","and now?",{contextId:f.contextId}))).task.artifacts[0].parts[0].text,"Result: and now?");
  }finally{await fs.rm(directory,{recursive:true,force:true});}
 });
 

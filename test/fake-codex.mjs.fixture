@@ -38,6 +38,7 @@ if(prompt==="uncertain"){console.error("Check Cloud thread "+thread+" (message m
 const emit=x=>console.log(JSON.stringify(x));
 emit({type:"thread.started",thread_id:thread});
 emit({type:"turn.started"});
+if(prompt==="hang")await new Promise(r=>setTimeout(r,60000));
 if(prompt==="bad"){console.log("not JSON");process.exit(1);}
 emit({type:"item.completed",item:{type:"agent_message",id:"a",text:"Result: "+prompt}});
 emit({type:"turn.completed",usage:{input_tokens:1,output_tokens:1}});
