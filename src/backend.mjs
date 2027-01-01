@@ -1,6 +1,8 @@
 // The Agent Sessions provider seam over the Codex Cloud provider: only what
-// Codex has. No prompts (the CLI cannot answer them), side questions, archive,
-// models, token usage, priority, connectors or extra repositories. A rename sets
+// Codex has. No prompts (the CLI cannot answer them), side questions,
+// models, token usage, priority, connectors or extra repositories. No archive or
+// deletion: the CLI's own commands for those refuse --cloud, and forgetting the
+// record kept here would leave the thread in Codex Cloud. A rename sets
 // the title kept here: only Codex's interactive UI can rename the Cloud thread.
 import {randomUUID} from "node:crypto";
 import {BackendFailure,markStarted,Refusal,SignedOut} from "@kaperkunde/agent-sessions";
@@ -39,6 +41,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   // start answers an empty repos list: a session in the default Cloud environment without a project.
   optionalRepo:true,
   notes:{
+   list_sessions:"These sessions cannot be deleted or archived from here: Codex cloud's CLI offers neither for a Cloud thread.",
    start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. A named branch may use the default project only when GitHub confirms, immediately before launch, that it is the repository's default (a private repository needs the service's own read-only GitHub token for that; otherwise leave the branch out to start on the default); this is not a native pinned branch. No local repository is cloned. With repo left out, it runs in the default Cloud environment without a repository, and none can be attached to it later; leave branch and any saved environment out too. Each session on a repository is told to push to a branch of its own; get_session gives it as branch once GitHub shows it with changes, and null while nothing is known to be pushed; its pending_note says when that could not be checked, which does not mean that nothing was pushed.",
    send_message:"Codex cloud takes a message only once the previous turn is confirmed complete. The exception is a session in state stalled: this service lost its turn (it restarted, or the turn ran for more than 12 hours) and cannot look it up again, or a later message failed or found the thread busy with another turn. Its pending_note says which. Check in Codex cloud that no turn is running, then send a message to go on in the same thread.",
    interrupt_session:"Codex cloud cannot cancel a turn: it answers acknowledged: false and the turn goes on; stop it in Codex cloud.",
