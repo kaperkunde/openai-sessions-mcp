@@ -18,6 +18,8 @@ export function sessionUrl(threadId){
 }
 /** A start on a verified default branch in the default Cloud project. */
 export const DEFAULT_NOTE="The named branch matched the repository's default before launch; the native checkout is not branch-pinned. Verify it in Codex Cloud.";
+/** A start without a repository. */
+export const NO_REPO_NOTE="Started without a repository: none can be attached to this session later. Work on one needs a new session that names it.";
 export const S=Object.fromEntries(["SUBMITTED","WORKING","COMPLETED","FAILED","INPUT_REQUIRED","AUTH_REQUIRED","CANCELED"].map(k=>[k,"TASK_STATE_"+k]));
 const terminal=new Set([S.COMPLETED,S.FAILED,S.CANCELED]);
 const running=new Set([S.SUBMITTED,S.WORKING]);
@@ -174,6 +176,11 @@ export class Provider{
    if(found.branch!==branch)throw new Refusal("The branch asked for is not the repository's default branch, and no saved Cloud environment is configured for this exact repository and branch (list_environments). Codex cloud's default project starts only on the default branch. Nothing was submitted.");
    return {id:DEFAULT_ID,repo,branch,project:true,projectDefaultVerified:true};
  }
+ /** Where a start without a repository runs: the default Cloud environment, with no project in it. */
+ noRepoEnv(environmentId){
+  if(environmentId&&environmentId!==DEFAULT_ID)throw new Refusal("A saved Cloud environment belongs to its repository: name that repository too, or leave the environment out. Nothing was submitted.");
+  return {id:DEFAULT_ID,project:true};
+ }
  create(env,title){
   const s={id:randomUUID(),seq:0,lastEnd:0,createdAt:now(),title,updatedAt:now(),...(env?{repo:env.repo,branch:env.branch,environmentId:env.id,nativeEnvironmentId:nativeEnv(env),projectRepo:env.project?env.repo:undefined,projectDefaultVerified:env.projectDefaultVerified===true}:{})};this.d.sessions[s.id]=s;return s;
  }
@@ -185,7 +192,7 @@ export class Provider{
   return null;
  }
  event(s,t,kind,text,outcome){const event={seq:++s.seq,at:now(),kind,...(text!==undefined?{text}:{}),...(outcome!==undefined?{outcome}:{})};t.events.push(event);return event;}
- noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:sessionUrl(s.threadId),title:s.title,environmentId:s.environmentId,launchId:null,repos:[s.repo],branch:s.branch,connectors:[],listed:true,note:s.projectDefaultVerified?DEFAULT_NOTE:"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
+ noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:sessionUrl(s.threadId),title:s.title,environmentId:s.environmentId,launchId:null,repos:s.repo?[s.repo]:[],branch:s.branch,connectors:[],listed:true,note:s.projectDefaultVerified?DEFAULT_NOTE:"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
  newTask(s,text,messageId){
   const id=s.id+":"+(s.lastEnd??0);const t={id,contextId:s.id,status:{state:S.SUBMITTED,timestamp:now()},history:[{messageId,role:"ROLE_USER",contextId:s.id,taskId:id,parts:[{text}]}],artifacts:[],metadata:{},request:{text},events:[]};
   this.event(s,t,"user",text);this.d.tasks[id]=t;s.lastTask=id;s.updatedAt=now();delete s.interruptAsked;return t;
@@ -221,10 +228,10 @@ export class Provider{
    // Explicit auth gate before starting/resuming. Failure here is safe to retry.
    await this.cli.auth();
    // What a push is compared with later. Unknown is no reason not to start.
-   if(!s.threadId)s.startCommit=await this.cli.startCommit?.(s.repo,s.branch)??undefined;
+   if(!s.threadId&&s.repo)s.startCommit=await this.cli.startCommit?.(s.repo,s.branch)??undefined;
    await requireIncludedUsage(this.cli);
    accepted=true;status(t,S.WORKING);this.store.save();
-   await this.cli.run({environmentId:s.projectRepo?undefined:s.nativeEnvironmentId??s.environmentId,projectRepo:s.projectRepo,threadId:s.threadId,prompt:t.request.text+(s.threadId?"":branchNote(s))},event=>{this.absorb(s,t,event,turn);first();});
+   await this.cli.run({...(s.repo?{environmentId:s.projectRepo?undefined:s.nativeEnvironmentId??s.environmentId,projectRepo:s.projectRepo}:{noRepo:true}),threadId:s.threadId,prompt:t.request.text+(s.threadId||!s.repo?"":branchNote(s))},event=>{this.absorb(s,t,event,turn);first();});
    if(!turn.completed||turn.failed||!s.threadId||!turn.replies.size)throw new CliFailure("uncertain","Cloud completion could not be confirmed with a final reply. Inspect native Cloud before retrying.",true);
    this.complete(s,t,[...turn.replies.values()].at(-1));
   }catch(e){

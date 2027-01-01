@@ -5,12 +5,12 @@ import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {Readable} from "node:stream";
 import {createMcpHandler} from "@modelcontextprotocol/server";
-import {createSessionsMcpServer} from "@kaperkunde/agent-sessions/mcp";
 import {Provider,Store,RpcError,VERSION} from "./provider.mjs";
 import {codexBackend} from "./backend.mjs";
 import {CodexSignIn} from "./signin.mjs";
 import {CloudCli} from "./cli.mjs";
 import {setupTool} from "./setup.mjs";
+import {codexMcpServer} from "./tools.mjs";
 function matches(a,b){const x=Buffer.from(a??""),y=Buffer.from(b??"");return x.length===y.length&&timingSafeEqual(x,y);}
 // The longest task or message, also when its client writes every character as \uXXXX.
 const MAX_BODY_BYTES=400000;
@@ -27,7 +27,7 @@ function sendWeb(res,response){
 }
 export function createServer({provider,token,publicUrl,backend=codexBackend(provider,{signin:new CodexSignIn({cli:provider.cli})})}){
  if(!token||!publicUrl)throw Error("Private bearer token and publicUrl are required");
- const mcp=createMcpHandler(()=>createSessionsMcpServer(backend,{extraTools:[setupTool(provider)]}),{legacy:"stateless",maxRequestBodySize:MAX_BODY_BYTES});
+ const mcp=createMcpHandler(()=>codexMcpServer(backend,[setupTool(provider)]),{legacy:"stateless",maxRequestBodySize:MAX_BODY_BYTES});
  const reply=(res,code,obj)=>{res.writeHead(code,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(obj));};
  return http.createServer(async(req,res)=>{
   let id=null;

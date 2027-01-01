@@ -6,7 +6,7 @@ import {z} from "zod";
 import {admissible} from "./usage.mjs";
 
 const NEXT={
- ready:"Ready: start_session with a repository, and no branch to start on its default.",
+ ready:"Ready: start_session with a repository, and no branch to start on its default, or without a repository.",
  setup_required:"The owner signs in with ChatGPT on this service's sign-in page in PCP. Nothing else has to be set up.",
  exhausted:"The included ChatGPT allowance is used up: plan_usage says when it resets. Nothing is submitted until then, and never on paid credits.",
  unverified:"Signed in, but OpenAI did not confirm an included allowance, so nothing is submitted. That is a limit of the account or workspace (its plan, credits or a spend limit), or OpenAI did not answer: try again later, and sign in again if it stays.",

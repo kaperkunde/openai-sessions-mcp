@@ -108,6 +108,28 @@ test("a start takes what Kaido sends; it, a follow-up and the views share the st
  }finally{await m.close();}
 });
 
+test("a start without a repository runs in no project, and says that none comes later",async()=>{
+ const cli=new Fake(),m=await connected(cli);
+ cli.startCommit=cli.pushState=async()=>assert.fail("there is no repository to look at");
+ try{
+  const {inputSchema}=(await m.client.listTools()).tools.find(t=>t.name==="start_session");
+  assert.deepEqual(inputSchema.required,["task"]);
+  const {session_id,note,...started}=await m.ok("start_session",{task:"just talk"});
+  assert.deepEqual([started.repos,started.environment_id,started.title],[[],"codex_default","just talk"]);assert.match(note,/without a repository/);
+  assert.deepEqual(cli.calls[0],{noRepo:true,threadId:undefined,prompt:"just talk"});
+  await m.ok("send_message",{session_id,message:"again"});assert.equal(cli.calls[1].threadId,thread);
+  const {session}=await m.ok("get_session",{session_id});
+  assert.deepEqual([session.repo,session.repos,session.branch,session.pending_note??null],[null,[],null,null]);
+  assert.deepEqual((await m.ok("list_sessions")).sessions.map(s=>[s.id,s.repo]),[[session_id,null]]);
+  assert.deepEqual((await m.ok("start_session",{task:"x",environment_id:"codex_default"})).repos,[]);
+  const sent=cli.calls.length;
+  for(const [asked,why] of [[{branch:"main"},/name the repository too/],[{environment_id:"saved_test"},/belongs to its repository/],[{repo:"none"},/owner\/name/],[{task:" "},/say what to do/],[{extra_repos:["owner/other"]},/extra_repos/]]){
+   const r=await m.call("start_session",{task:"x",...asked});assert.ok(r.isError);assert.match(r.content[0].text,why);
+  }
+  assert.equal(cli.calls.length,sent);
+ }finally{await m.close();}
+});
+
 test("both doors hand Codex a text of 64,000 characters whole, and refuse one more",async()=>{
  const cli=new Fake(),{url,ok,call,close}=await connected(cli);
  const long="€".repeat(64000),target={repo:"owner/repo",branch:"main"};
