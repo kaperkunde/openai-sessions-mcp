@@ -173,9 +173,14 @@ export function isolatedEnv(source, codexHome) {
   env.CODEX_HOME=codexHome;
   return env;
 }
+/**
+ * How long a turn is followed: well beyond what a client waits for one, as
+ * nothing can attach to it again. It only ends a CLI that hangs.
+ */
+export const TURN_TIMEOUT_MS=12*60*60*1000;
 export class CloudCli {
   #githubToken;
-  constructor({binary="codex",codexHome,cwd,timeoutMs=3600000,env=process.env,githubToken}) {
+  constructor({binary="codex",codexHome,cwd,timeoutMs=TURN_TIMEOUT_MS,env=process.env,githubToken}) {
     // Private, and never in this.env: Codex and git do not get it.
     this.#githubToken=githubToken?.trim()||null;
     this.binary=binary; this.env=isolatedEnv(env,codexHome); this.cwd=cwd; this.timeoutMs=timeoutMs;
@@ -258,7 +263,7 @@ export class CloudCli {
           onEvent(event);
         }catch(e){if(e instanceof SyntaxError)malformed=true;else callbackFailed=true;}
       });
-      const timer=setTimeout(()=>{p.kill();finish(new CliFailure("uncertain","Local wait timed out. The Cloud turn may still be running; inspect it in Codex Cloud before retrying.",true));},this.timeoutMs);
+      const timer=setTimeout(()=>{p.kill();finish(new CliFailure("timeout","Local wait timed out. The Cloud turn may still be running; inspect it in Codex Cloud before retrying.",true));},this.timeoutMs);
       function finish(error,result){if(done)return;done=true;clearTimeout(timer);lines.close();error?reject(error):resolve(result);}
       p.once("error",()=>finish(new CliFailure("unavailable","Codex executable could not be started")));
       p.stdin.on("error",()=>{}); // EPIPE after a failed spawn/early remote rejection

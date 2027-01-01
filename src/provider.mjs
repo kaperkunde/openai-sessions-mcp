@@ -54,6 +54,20 @@ const PUSH_NOTE={
  pending:b=>"It is not known whether the session pushed `"+b+"`: GitHub has not shown it to this service, whose token may see a push late or not at all. Look for that branch before you repeat the work.",
  unavailable:b=>"It is not known whether the session pushed `"+b+"`: GitHub could not be asked, or does not show this service the repository. Look for that branch before you repeat the work.",
 };
+/**
+ * Why a turn is no longer followed (t.lost), for its session's note. The CLI can
+ * attach to a Cloud thread only by sending it a message, so this service cannot
+ * look for itself how such a turn ended.
+ */
+const LOST={
+ restart:"This service restarted while the turn ran.",
+ timeout:"The turn ran longer than this service follows one.",
+ followup:"The message sent after a turn was lost could not be confirmed either; Codex cloud may still be busy with the earlier turn.",
+};
+/** What the restart note of an earlier version began with: those turns were locked for good. */
+const OLD_RESTART="Provider restarted while Cloud work may have been submitted.";
+/** A turn that stopped here without an end: its session takes a message again. */
+const stalled=t=>t.wait==="lost"||t.wait==="unsent";
 const nativeEnv=e=>e.project?undefined:e.nativeId??e.id;
 const REPO=/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const keys=(obj,allowed,label)=>{if(obj===undefined)return; if(!obj||typeof obj!=="object"||Array.isArray(obj))throw bad(label+" must be an object"); for(const k of Object.keys(obj))if(!allowed.includes(k))throw bad("Unknown "+label+" field: "+k);};
@@ -96,8 +110,16 @@ export class Provider{
  constructor({cli,environments,store=new Store(),name="Codex cloud"}){
   this.cli=cli;this.store=store;this.d=store.data;this.environments=environments;this.name=name;this.jobs=new Map();this.locks=new Set();
   if(!validEnvironments(environments))throw Error("Invalid saved-environment allowlist");
-  // Unknown completion after a restart is never retried automatically.
-  for(const t of Object.values(this.d.tasks))if(running.has(t.status.state)){status(t,S.INPUT_REQUIRED,"Provider restarted while Cloud work may have been submitted. Inspect the native Cloud thread; no retry will be attempted.");t.wait="uncertain";}
+  // A turn that ran across a restart is never sent again by itself.
+  for(const t of Object.values(this.d.tasks)){
+   const old=t.wait==="uncertain"&&t.status.message?.parts?.[0]?.text?.startsWith(OLD_RESTART);
+   if(!old&&!running.has(t.status.state))continue;
+   const s=this.d.sessions[t.contextId];
+   // SUBMITTED is saved before the checks ahead of a submission, WORKING right before the submission itself.
+   if(t.status.state===S.SUBMITTED){t.wait="unsent";s.lastEnd=s.seq;status(t,S.FAILED,"The service restarted before this message was submitted. Nothing was submitted.");}
+   else this.lose(s,t,"restart");
+   s.updatedAt=now();delete s.interruptAsked;
+  }
   // An earlier version kept a branch once it was there, whatever was on it.
   for(const s of Object.values(this.d.sessions))if(s.pushedBranch){s.push="unverified";delete s.pushedBranch;}
   this.store.save();
@@ -109,12 +131,14 @@ export class Provider{
  find(id){return typeof id!=="string"?undefined:Object.hasOwn(this.d.sessions,id)?this.d.sessions[id]:Object.values(this.d.sessions).find(x=>x.threadId===id);}
  session(id){const s=this.find(id);if(!s)throw new NotFound("No session of that id was started through this service.");return s;}
  task(id){const t=typeof id==="string"&&Object.hasOwn(this.d.tasks,id)?this.d.tasks[id]:null;if(!t)throw missing();return t;}
- view(t,h){const {wait,need,request,events,...x}=clone(t);if(h!==undefined)x.history=h>0?x.history.slice(-h):[];return x;}
- state(s){const t=this.d.tasks[s.lastTask];if(!t)return "unknown";if(running.has(t.status.state))return "working";if(t.wait==="native")return t.need==="question"?"needs_answer":"needs_permission";if(t.wait)return "unknown";return t.status.state===S.COMPLETED?"waiting":"unknown";}
+ view(t,h){const {wait,need,lost,recovers,request,events,...x}=clone(t);if(h!==undefined)x.history=h>0?x.history.slice(-h):[];return x;}
+ state(s){const t=this.d.tasks[s.lastTask];if(!t)return "unknown";if(running.has(t.status.state))return "working";if(t.wait==="native")return t.need==="question"?"needs_answer":"needs_permission";if(stalled(t))return "stalled";if(t.wait)return "unknown";return t.status.state===S.COMPLETED?"waiting":"unknown";}
  pendingNote(s){
   const t=this.d.tasks[s.lastTask];if(!t)return null;
   if(running.has(t.status.state))return s.interruptAsked?"Codex cloud cannot cancel a turn, so it goes on: stop it in Codex cloud.":null;
   if(t.wait==="native")return (t.need==="question"?"Codex cloud asked a question":"Codex cloud asked for an approval or input")+", which its CLI neither shows nor answers: open the thread in Codex cloud.";
+  if(t.wait==="lost")return LOST[t.lost]+(t.diagnostic?" ("+t.diagnostic+")":"")+" Its end is not known, Codex cloud's CLI cannot look a turn up again, and nothing was sent again. "+(s.threadId?"Look in Codex cloud (get_session has the link), or at the branch get_session names. Once Codex cloud has finished, send a message to go on in this session: its answer is read as usual.":"Codex cloud had not named its thread yet, so this session cannot go on: look for it in Codex cloud before you start another.");
+  if(t.wait==="unsent")return "This service restarted before the last message was submitted: nothing was. "+(s.threadId?"Send it again.":"Start a new session.");
   if(t.wait==="uncertain")return "The turn's end could not be confirmed"+(t.diagnostic?" ("+t.diagnostic+")":"")+": inspect Codex cloud before sending more. Nothing is retried.";
   if(t.wait==="auth")return "Codex cloud was signed out, so the last message was not submitted.";
   if(t.admissionDenied)return "Included ChatGPT allowance is not verified or is exhausted. Nothing was submitted.";
@@ -127,7 +151,7 @@ export class Provider{
  listed(s){return {...this.basics(s),launch_id:null};}
  detail(s){
   const state=this.state(s);
-  return {...this.basics(s),worker_status:state==="working"?"running":state==="waiting"?"idle":state.startsWith("needs_")?"requires_action":null,connection_status:null,environment_id:s.environmentId??null,environment_kind:"codex_cloud",created_at:s.createdAt??null,branch:["changed","unverified"].includes(s.push)?ownBranch(s):null,model:null,summary:null,summary_as_of:null,url:sessionUrl(s.threadId),native_id:s.threadId??null,limited:null,usage:null};
+  return {...this.basics(s),worker_status:state==="working"?"running":state==="waiting"?"idle":state.startsWith("needs_")?"requires_action":null,connection_status:state==="stalled"?"disconnected":null,environment_id:s.environmentId??null,environment_kind:"codex_cloud",created_at:s.createdAt??null,branch:["changed","unverified"].includes(s.push)?ownBranch(s):null,model:null,summary:null,summary_as_of:null,url:sessionUrl(s.threadId),native_id:s.threadId??null,limited:null,usage:null};
  }
  /**
   * Looks once what the session pushed to its branch, unless a change is known, a
@@ -135,7 +159,7 @@ export class Provider{
   * Cloud's commands are left out of it.
   */
  async checkPushed(s){
-  if(s.push==="changed"||!s.repo||this.locks.has(s.id)||!s.threadId&&this.d.tasks[s.lastTask]?.wait!=="uncertain")return;
+  if(s.push==="changed"||!s.repo||this.locks.has(s.id)||!s.threadId&&!["uncertain","lost"].includes(this.d.tasks[s.lastTask]?.wait))return;
   let push=await this.cli.pushState?.(s.repo,ownBranch(s),{base:s.branch,start:s.startCommit});
   // A failed look does not undo what an earlier one saw.
   if(s.push==="unverified"&&["pending","unavailable"].includes(push))push=s.push;
@@ -188,13 +212,15 @@ export class Provider{
  blocked(s){
   const previous=this.d.tasks[s.lastTask];
   if(this.locks.has(s.id))return "Session is busy: Codex cloud takes no message while a turn runs. Wait until session_status says waiting.";
+  if(previous&&stalled(previous))return s.threadId?null:this.pendingNote(s);
   if(!previous||!terminal.has(previous.status.state)||previous.wait||!s.threadId)return "Previous turn is not confirmed complete; inspect native Cloud before more work";
   return null;
  }
  event(s,t,kind,text,outcome){const event={seq:++s.seq,at:now(),kind,...(text!==undefined?{text}:{}),...(outcome!==undefined?{outcome}:{})};t.events.push(event);return event;}
  noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:sessionUrl(s.threadId),title:s.title,environmentId:s.environmentId,launchId:null,repos:s.repo?[s.repo]:[],branch:s.branch,connectors:[],listed:true,note:s.projectDefaultVerified?DEFAULT_NOTE:"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
  newTask(s,text,messageId){
-  const id=s.id+":"+(s.lastEnd??0);const t={id,contextId:s.id,status:{state:S.SUBMITTED,timestamp:now()},history:[{messageId,role:"ROLE_USER",contextId:s.id,taskId:id,parts:[{text}]}],artifacts:[],metadata:{},request:{text},events:[]};
+  const previous=this.d.tasks[s.lastTask],recovers=previous?.wait==="lost"||previous?.recovers&&previous.status.state!==S.COMPLETED;
+  const id=s.id+":"+(s.lastEnd??0);const t={id,contextId:s.id,status:{state:S.SUBMITTED,timestamp:now()},history:[{messageId,role:"ROLE_USER",contextId:s.id,taskId:id,parts:[{text}]}],artifacts:[],metadata:{},request:{text},events:[],...(recovers?{recovers:true}:{})};
   this.event(s,t,"user",text);this.d.tasks[id]=t;s.lastTask=id;s.updatedAt=now();delete s.interruptAsked;return t;
  }
  /** One event of the CLI's stream; thinking and tool events are dropped here. */
@@ -209,6 +235,11 @@ export class Provider{
   if(event.type==="turn.completed")turn.completed=true;
   if(event.type==="turn.failed"||event.type==="error")turn.failed=true;
   s.updatedAt=now();this.store.save();
+ }
+ /** Stops following a turn that Cloud may still run. */
+ lose(s,t,why){
+  t.wait="lost";t.lost=why;s.lastEnd=s.seq;
+  status(t,S.INPUT_REQUIRED,LOST[why]+" Its end is not known, and nothing is sent again."+(s.threadId?" Once Codex Cloud has finished, a new message on this contextId goes on in the same thread.":" Inspect native Codex Cloud before starting another."));
  }
  complete(s,t,answer){
   t.artifacts=[{artifactId:t.id+":result",name:"result",parts:[{text:answer}]}];s.lastEnd=this.event(s,t,"result",answer,"success").seq;status(t,S.COMPLETED);
@@ -238,7 +269,10 @@ export class Provider{
    if(!accepted&&e.kind==="auth"){t.wait="auth";status(t,S.AUTH_REQUIRED,"Sign in to the authorized ChatGPT workspace (the sign-in page in PCP, or the dedicated Codex CLI home). Then resend the held message; nothing was submitted.");}
    else if(!accepted&&e instanceof UsageUnavailable){t.admissionDenied=true;t.wait=undefined;s.lastEnd=s.seq;status(t,S.FAILED,"Included ChatGPT allowance is not verified or is exhausted. Nothing was submitted.");}
    else if(!accepted){status(t,S.FAILED,"Could not verify an authorized ChatGPT login. Nothing was submitted.");t.wait="uncertain";}
-   else {if(e instanceof CliFailure&&e.diagnostic)t.diagnostic=e.diagnostic;if(THREAD_ID.test(e.threadId)&&(!s.threadId||s.threadId===e.threadId)){s.threadId=e.threadId;this.noteStart(s,t);}t.wait=e.kind==="input"?"native":"uncertain";if(t.wait==="native")t.need=e.need??"permission";status(t,S.INPUT_REQUIRED,e.kind==="input"?"Codex Cloud requires native input or approval. Open Codex Cloud; this provider cannot answer it.":"Cloud work may be submitted or incomplete. Inspect native Codex Cloud before any retry; the provider will not retry automatically.");}
+   else {if(e instanceof CliFailure&&e.diagnostic)t.diagnostic=e.diagnostic;if(THREAD_ID.test(e.threadId)&&(!s.threadId||s.threadId===e.threadId)){s.threadId=e.threadId;this.noteStart(s,t);}
+    // After a lost turn the session stays open: Cloud may only have been busy still.
+    if(e.kind==="timeout"||t.recovers&&e.kind!=="input")this.lose(s,t,e.kind==="timeout"?"timeout":"followup");
+    else{t.wait=e.kind==="input"?"native":"uncertain";if(t.wait==="native")t.need=e.need??"permission";status(t,S.INPUT_REQUIRED,e.kind==="input"?"Codex Cloud requires native input or approval. Open Codex Cloud; this provider cannot answer it.":"Cloud work may be submitted or incomplete. Inspect native Codex Cloud before any retry; the provider will not retry automatically.");}}
   }finally{s.updatedAt=now();delete s.interruptAsked;(t.metadata[CODEX_META]??={}).sessionState=t.status.state;this.store.save();}
  }
 
