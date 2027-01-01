@@ -21,6 +21,9 @@ env:
     plain: true
   - name: SESSIONS_GITHUB_TOKEN
     description: "Optional, for private repositories: to name the default branch at a start and show the branch a session pushed. A fine-grained GitHub token with only Metadata: read, for only those; add Contents: read to see at once what a push changed. Choose one of your secrets or add one. Codex never gets it."
+  - name: SESSIONS_WAKE_AFTER_LIMIT
+    description: "Optional: off, so that sessions a usage limit stopped wait for a message. Empty or on: after the reset the service goes on with them by itself, one at a time, on the included allowance only."
+    plain: true
 volumes:
   - name: data
     path: /data
