@@ -385,3 +385,15 @@ test("a lost turn reads as stalled over MCP, and its session takes a message",as
   const after=await m.ok("session_status",{session_id});assert.equal(after.state,"waiting");assert.equal(after.messages[0].text,"Done: how did it end?");
  }finally{await m.close();}
 });
+
+test("a thread busy with another turn refuses the message over MCP, and takes it later",async()=>{
+ const cli=new Fake(),m=await connected(cli);
+ try{
+  const {session_id}=await m.ok("start_session",{repo:"owner/repo",task:"work",title:"Busy"});
+  cli.run=async()=>{throw new CliFailure("busy","busy");};
+  const r=await m.call("send_message",{session_id,message:"more"});assert.ok(r.isError);assert.match(r.content[0].text,/busy with another turn.*send it again once/);
+  assert.equal((await m.ok("session_status",{session_id})).state,"stalled");
+  delete cli.run;await m.ok("send_message",{session_id,message:"more"});
+  assert.equal((await m.ok("session_status",{session_id})).state,"waiting");
+ }finally{await m.close();}
+});

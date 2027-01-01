@@ -35,6 +35,9 @@ const thread="11111111-2222-4333-8444-555555555555";
 if(prompt==="git-preflight"){console.error("Not inside a trusted directory and --skip-git-repo-check was not specified. synthetic-secret-marker");process.exit(1);}
 if(prompt==="native"){console.error("Cloud thread "+thread+" is waiting for approval or user input. Open it in an interactive client to continue.");process.exit(1);}
 if(prompt==="uncertain"){console.error("Check Cloud thread "+thread+" (message m) before retrying submission");process.exit(1);}
+if(prompt==="busy"){console.error("Error: remote thread already has an active turn");process.exit(1);}
+if(prompt==="busy-event"){console.log(JSON.stringify({type:"error",message:"thread already has an active or pending turn"}));process.exit(1);}
+if(prompt==="odd"){console.error("Error: widget stopped for 'synthetic quoted' owner/repo synthetic-secret-marker");process.exit(1);}
 const emit=x=>console.log(JSON.stringify(x));
 emit({type:"thread.started",thread_id:thread});
 emit({type:"turn.started"});

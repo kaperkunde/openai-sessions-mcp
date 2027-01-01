@@ -62,7 +62,13 @@ const PUSH_NOTE={
 const LOST={
  restart:"This service restarted while the turn ran.",
  timeout:"The turn ran longer than this service follows one.",
- followup:"The message sent after a turn was lost could not be confirmed either; Codex cloud may still be busy with the earlier turn.",
+ followup:"Codex cloud's CLI failed before the last message's turn was confirmed complete. That message may have been submitted, and Codex cloud may still be busy with it or with another turn.",
+};
+/** Why a message was not submitted (t.unsent; absent means a restart), for its session's note. */
+const UNSENT={
+ restart:"This service restarted before the last message was submitted: nothing was.",
+ login:"The ChatGPT login could not be checked, so the last message was not submitted.",
+ busy:"Codex cloud was busy with another turn in this thread, such as one started on ChatGPT's own page, and did not take the last message.",
 };
 /** What the restart note of an earlier version began with: those turns were locked for good. */
 const OLD_RESTART="Provider restarted while Cloud work may have been submitted.";
@@ -112,11 +118,14 @@ export class Provider{
   if(!validEnvironments(environments))throw Error("Invalid saved-environment allowlist");
   // A turn that ran across a restart is never sent again by itself.
   for(const t of Object.values(this.d.tasks)){
-   const old=t.wait==="uncertain"&&t.status.message?.parts?.[0]?.text?.startsWith(OLD_RESTART);
-   if(!old&&!running.has(t.status.state))continue;
    const s=this.d.sessions[t.contextId];
+   const old=t.wait==="uncertain"&&t.status.message?.parts?.[0]?.text?.startsWith(OLD_RESTART);
+   // An earlier version also locked a session when a later message failed. Its first turn's id ends in :0.
+   const followup=t.wait==="uncertain"&&!old&&s.threadId&&t.id!==s.id+":0";
+   if(!old&&!followup&&!running.has(t.status.state))continue;
    // SUBMITTED is saved before the checks ahead of a submission, WORKING right before the submission itself.
-   if(t.status.state===S.SUBMITTED){t.wait="unsent";s.lastEnd=s.seq;status(t,S.FAILED,"The service restarted before this message was submitted. Nothing was submitted.");}
+   if(t.status.state===S.SUBMITTED)this.unsent(s,t,"restart");
+   else if(followup)t.status.state===S.FAILED?this.unsent(s,t,"login"):this.lose(s,t,"followup");
    else this.lose(s,t,"restart");
    s.updatedAt=now();delete s.interruptAsked;
   }
@@ -131,14 +140,14 @@ export class Provider{
  find(id){return typeof id!=="string"?undefined:Object.hasOwn(this.d.sessions,id)?this.d.sessions[id]:Object.values(this.d.sessions).find(x=>x.threadId===id);}
  session(id){const s=this.find(id);if(!s)throw new NotFound("No session of that id was started through this service.");return s;}
  task(id){const t=typeof id==="string"&&Object.hasOwn(this.d.tasks,id)?this.d.tasks[id]:null;if(!t)throw missing();return t;}
- view(t,h){const {wait,need,lost,recovers,request,events,...x}=clone(t);if(h!==undefined)x.history=h>0?x.history.slice(-h):[];return x;}
+ view(t,h){const {wait,need,lost,unsent,recovers,request,events,...x}=clone(t);if(h!==undefined)x.history=h>0?x.history.slice(-h):[];return x;}
  state(s){const t=this.d.tasks[s.lastTask];if(!t)return "unknown";if(running.has(t.status.state))return "working";if(t.wait==="native")return t.need==="question"?"needs_answer":"needs_permission";if(stalled(t))return "stalled";if(t.wait)return "unknown";return t.status.state===S.COMPLETED?"waiting":"unknown";}
  pendingNote(s){
   const t=this.d.tasks[s.lastTask];if(!t)return null;
   if(running.has(t.status.state))return s.interruptAsked?"Codex cloud cannot cancel a turn, so it goes on: stop it in Codex cloud.":null;
   if(t.wait==="native")return (t.need==="question"?"Codex cloud asked a question":"Codex cloud asked for an approval or input")+", which its CLI neither shows nor answers: open the thread in Codex cloud.";
   if(t.wait==="lost")return LOST[t.lost]+(t.diagnostic?" ("+t.diagnostic+")":"")+" Its end is not known, Codex cloud's CLI cannot look a turn up again, and nothing was sent again. "+(s.threadId?"Look in Codex cloud (get_session has the link), or at the branch get_session names. Once Codex cloud has finished, send a message to go on in this session: its answer is read as usual.":"Codex cloud had not named its thread yet, so this session cannot go on: look for it in Codex cloud before you start another.");
-  if(t.wait==="unsent")return "This service restarted before the last message was submitted: nothing was. "+(s.threadId?"Send it again.":"Start a new session.");
+  if(t.wait==="unsent")return UNSENT[t.unsent??"restart"]+" "+(!s.threadId?"Start a new session.":t.unsent==="busy"?"Nothing is sent again by itself: send it again once Codex cloud has finished that turn.":"Send it again.");
   if(t.wait==="uncertain")return "The turn's end could not be confirmed"+(t.diagnostic?" ("+t.diagnostic+")":"")+": inspect Codex cloud before sending more. Nothing is retried.";
   if(t.wait==="auth")return "Codex cloud was signed out, so the last message was not submitted.";
   if(t.admissionDenied)return "Included ChatGPT allowance is not verified or is exhausted. Nothing was submitted.";
@@ -219,8 +228,7 @@ export class Provider{
  event(s,t,kind,text,outcome){const event={seq:++s.seq,at:now(),kind,...(text!==undefined?{text}:{}),...(outcome!==undefined?{outcome}:{})};t.events.push(event);return event;}
  noteStart(s,t){if(!s.threadId)return;(t.metadata[URI]??={}).start={sessionId:s.id,nativeId:s.threadId,url:sessionUrl(s.threadId),title:s.title,environmentId:s.environmentId,launchId:null,repos:s.repo?[s.repo]:[],branch:s.branch,connectors:[],listed:true,note:s.projectDefaultVerified?DEFAULT_NOTE:"Provider-tracked session. nativeId is the native Cloud thread UUID."};}
  newTask(s,text,messageId){
-  const previous=this.d.tasks[s.lastTask],recovers=previous?.wait==="lost"||previous?.recovers&&previous.status.state!==S.COMPLETED;
-  const id=s.id+":"+(s.lastEnd??0);const t={id,contextId:s.id,status:{state:S.SUBMITTED,timestamp:now()},history:[{messageId,role:"ROLE_USER",contextId:s.id,taskId:id,parts:[{text}]}],artifacts:[],metadata:{},request:{text},events:[],...(recovers?{recovers:true}:{})};
+  const id=s.id+":"+(s.lastEnd??0);const t={id,contextId:s.id,status:{state:S.SUBMITTED,timestamp:now()},history:[{messageId,role:"ROLE_USER",contextId:s.id,taskId:id,parts:[{text}]}],artifacts:[],metadata:{},request:{text},events:[]};
   this.event(s,t,"user",text);this.d.tasks[id]=t;s.lastTask=id;s.updatedAt=now();delete s.interruptAsked;return t;
  }
  /** One event of the CLI's stream; thinking and tool events are dropped here. */
@@ -241,6 +249,8 @@ export class Provider{
   t.wait="lost";t.lost=why;s.lastEnd=s.seq;
   status(t,S.INPUT_REQUIRED,LOST[why]+" Its end is not known, and nothing is sent again."+(s.threadId?" Once Codex Cloud has finished, a new message on this contextId goes on in the same thread.":" Inspect native Codex Cloud before starting another."));
  }
+ /** A message that was not submitted: its session takes it again. */
+ unsent(s,t,why){t.wait="unsent";t.unsent=why;s.lastEnd=s.seq;status(t,S.FAILED,UNSENT[why]);}
  complete(s,t,answer){
   t.artifacts=[{artifactId:t.id+":result",name:"result",parts:[{text:answer}]}];s.lastEnd=this.event(s,t,"result",answer,"success").seq;status(t,S.COMPLETED);
  }
@@ -254,7 +264,8 @@ export class Provider{
   return started;
  }
  async run(s,t,first){
-  let accepted=false;const turn={replies:new Map(),completed:false,failed:false};
+  // A session with a thread stays open whatever fails: its next message goes on there.
+  let accepted=false;const followup=!!s.threadId,turn={replies:new Map(),completed:false,failed:false};
   try{
    // Explicit auth gate before starting/resuming. Failure here is safe to retry.
    await this.cli.auth();
@@ -268,10 +279,11 @@ export class Provider{
   }catch(e){
    if(!accepted&&e.kind==="auth"){t.wait="auth";status(t,S.AUTH_REQUIRED,"Sign in to the authorized ChatGPT workspace (the sign-in page in PCP, or the dedicated Codex CLI home). Then resend the held message; nothing was submitted.");}
    else if(!accepted&&e instanceof UsageUnavailable){t.admissionDenied=true;t.wait=undefined;s.lastEnd=s.seq;status(t,S.FAILED,"Included ChatGPT allowance is not verified or is exhausted. Nothing was submitted.");}
+   else if(!accepted&&followup)this.unsent(s,t,"login");
    else if(!accepted){status(t,S.FAILED,"Could not verify an authorized ChatGPT login. Nothing was submitted.");t.wait="uncertain";}
    else {if(e instanceof CliFailure&&e.diagnostic)t.diagnostic=e.diagnostic;if(THREAD_ID.test(e.threadId)&&(!s.threadId||s.threadId===e.threadId)){s.threadId=e.threadId;this.noteStart(s,t);}
-    // After a lost turn the session stays open: Cloud may only have been busy still.
-    if(e.kind==="timeout"||t.recovers&&e.kind!=="input")this.lose(s,t,e.kind==="timeout"?"timeout":"followup");
+    if(followup&&e.kind==="busy")this.unsent(s,t,"busy");
+    else if(e.kind==="timeout"||followup&&e.kind!=="input")this.lose(s,t,e.kind==="timeout"?"timeout":"followup");
     else{t.wait=e.kind==="input"?"native":"uncertain";if(t.wait==="native")t.need=e.need??"permission";status(t,S.INPUT_REQUIRED,e.kind==="input"?"Codex Cloud requires native input or approval. Open Codex Cloud; this provider cannot answer it.":"Cloud work may be submitted or incomplete. Inspect native Codex Cloud before any retry; the provider will not retry automatically.");}}
   }finally{s.updatedAt=now();delete s.interruptAsked;(t.metadata[CODEX_META]??={}).sessionState=t.status.state;this.store.save();}
  }

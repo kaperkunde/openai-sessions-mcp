@@ -69,18 +69,25 @@ and shows both at once.
 A turn is followed only while the CLI that started it runs, for at most 12 hours
 (`timeoutMs` in a source install's config). CLI 0.180.0 cannot attach to a
 running turn or read a thread again without sending it a message. So after a
-restart, or past that limit, `session_status` says `stalled`, with a
+restart, past that limit, or when a later message fails, `session_status` says `stalled`, with a
 `pending_note` that says why and what to do:
 
 | What happened | What to do |
 | --- | --- |
 | The turn was submitted, and Cloud had named its thread | Look at the thread (`url`) or the pushed `branch`. Once Cloud has finished, `send_message` goes on in the same thread, and its answer is read as usual |
 | The turn may have been submitted, but Cloud had not named its thread | Look in Codex Cloud before starting another session: this one cannot go on |
-| The service stopped before it submitted the message | Send it again, or start again if it was the first |
+| A later message failed, and may have been submitted | The same: look at the thread, then `send_message` once Cloud has finished |
+| The thread was busy with another turn, such as one started on ChatGPT's own page | Nothing was taken: send the message again once that turn has finished |
+| The message was not submitted: the service stopped first, or could not check the login | Send it again, or start again if it was the first |
 
 Nothing is sent again by itself, and the lost turn's own last message is not
-fetched: ask for it in the next message. A message that Cloud does not confirm
-after a lost turn leaves the session `stalled`, so it can be tried again later.
+fetched: ask for it in the next message. Sessions that an earlier version locked
+after a failed later message are `stalled` from the next start on.
+
+When the CLI fails for a reason this service does not know, its log gets one line
+that starts with `Codex CLI failed`, with the thread, the exit code and the CLI's
+last words. Only plain words are left in it: quoted text, names, addresses, paths
+and ids are masked.
 
 ## Installing
 
@@ -288,7 +295,7 @@ On a restart while submission/completion was uncertain, the task becomes
 INPUT_REQUIRED (FAILED when nothing was submitted yet) and is never restarted
 automatically; its context [takes a new message](#turns-this-service-lost). A preflight auth
 failure can be retried after sign-in; an ambiguous start cannot. Native
-input-required and otherwise uncertain turns remain locked to further automatic
+input-required turns, and a first turn that failed uncertain, remain locked to further automatic
 work; inspect and resolve the native thread manually. A later adapter should
 offer documented read/reconcile to resume these safely; this one cannot.
 The provider lists only sessions it started.

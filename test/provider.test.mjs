@@ -1,9 +1,9 @@
-import {test} from "vitest";
+import {test,vi} from "vitest";
 import {execFileSync} from "node:child_process";
 import {planFixture} from "./usage-fixture.mjs";
 import assert from "node:assert/strict";
 import {Provider,Store,URI} from "../src/provider.mjs";
-import {CloudCli,CliFailure,TURN_TIMEOUT_MS,cloudCommand,isolatedEnv,cloudFailureCategory,publicDefaultBranch,tokenDefaultBranch,tokenPushState,judgeChange,parsePublicDefaultHead} from "../src/cli.mjs";
+import {CloudCli,CliFailure,TURN_TIMEOUT_MS,cloudCommand,isolatedEnv,cloudFailureCategory,failureClue,publicDefaultBranch,tokenDefaultBranch,tokenPushState,judgeChange,parsePublicDefaultHead} from "../src/cli.mjs";
 import {createServer} from "../src/server.mjs";
 const thread="11111111-2222-4333-8444-555555555555";
 const environments=[{id:"saved_test",repo:"owner/repo",branch:"main"}];
@@ -32,6 +32,13 @@ test("CLI failures have fixed redacted categories, not arbitrary stderr",()=>{
  assert.equal(cloudFailureCategory("HTTP 403 synthetic-secret-marker"),"Cloud authentication or access rejected");
  assert.equal(cloudFailureCategory("HTTP 429 synthetic-secret-marker"),"Cloud quota or spend restriction");
  assert.equal(cloudFailureCategory("unexpected arbitrary data synthetic-secret-marker"),"Unclassified CLI failure");
+});
+test("the log's clue keeps plain words only",()=>{
+ assert.equal(failureClue("old line\na\nb\n\x1b[31mError:\x1b[0m the remote refused it, status 409"),"a | b | Error: the remote refused it, status 409");
+ const secret=failureClue("Error: user Jane jane@example.test at https://example.test/x?k=1 /data/codex sk-abc123 said \"my private words\" `open\ntoken=hunter now\nauthorization: Bearer abcdef");
+ for(const s of ["Jane","jane","example","data","sk-","private","open","hunter","abcdef"])assert.ok(!secret.includes(s),s+" in "+secret);
+ assert.equal(failureClue("Error: can't resume 'it's private' here"),"Error: can't resume […] here");
+ assert.equal(failureClue(""),"no text");
 });
 test("explicit Cloud-only argv and credentials excluded",()=>{
  assert.deepEqual(cloudCommand({environmentId:"saved_test"}),["exec","--cloud","--env","saved_test","--skip-git-repo-check","--json","-"]);
@@ -322,6 +329,33 @@ test("a session an earlier version locked at a restart takes a message again; ot
  assert.equal((await at(p,id))[0],"stalled");
  assert.equal((await p.rpc("SendMessage",message("m2","go on",{contextId:id}))).task.status.state,"TASK_STATE_COMPLETED");
 });
+test("a later message that fails leaves its session stalled, and nothing is sent again by itself",async()=>{
+ const cli=new Fake(),p=new Provider({cli,environments});const {task}=await p.rpc("SendMessage",start()),id=task.contextId;
+ for(const [i,fail] of ["before-id","missing"].entries()){
+  cli.fail=fail;const failed=message("f"+i,"go on",{contextId:id});await p.rpc("SendMessage",failed);
+  const [state,note]=await at(p,id);assert.equal(state,"stalled");assert.match(note,/may have been submitted.*send a message/);
+  const calls=cli.calls.length;await p.rpc("SendMessage",failed);assert.equal(cli.calls.length,calls);
+  cli.fail=null;assert.equal((await p.rpc("SendMessage",message("g"+i,"go on",{contextId:id}))).task.status.state,"TASK_STATE_COMPLETED");
+ }
+ // A login that could not be checked: nothing was submitted.
+ const auth=cli.auth;cli.auth=async()=>{throw new CliFailure("unavailable","timed out");};
+ const calls=cli.calls.length,unsent=(await p.rpc("SendMessage",message("l","go on",{contextId:id}))).task;assert.equal(unsent.status.state,"TASK_STATE_FAILED");
+ const [state,note]=await at(p,id);assert.equal(state,"stalled");assert.match(note,/login could not be checked.*Send it again/);assert.equal(cli.calls.length,calls);
+ cli.auth=auth;const next=(await p.rpc("SendMessage",message("l2","go on",{contextId:id}))).task;assert.equal(next.status.state,"TASK_STATE_COMPLETED");assert.notEqual(next.id,unsent.id);
+ // A prompt only Codex Cloud can answer still holds the session.
+ cli.fail="input";await p.rpc("SendMessage",message("n","go on",{contextId:id}));assert.equal((await at(p,id))[0],"needs_permission");
+});
+test("a session an earlier version locked at a failed later message is released at the start",async()=>{
+ for(const [was,says] of [["TASK_STATE_INPUT_REQUIRED",/may have been submitted/],["TASK_STATE_FAILED",/was not submitted/]]){
+  const store=new Store(),p=new Provider({cli:new Fake(),environments,store}),id=(await p.rpc("SendMessage",start())).task.contextId;
+  const later=(await p.rpc("SendMessage",message("m2","go on",{contextId:id}))).task,t=store.data.tasks[later.id],s=store.data.sessions[id];
+  // As that version left it.
+  Object.assign(t,{wait:"uncertain",diagnostic:"Unclassified CLI failure",status:{state:was}});s.lastEnd=3;
+  const cli=new Fake(),next=new Provider({cli,environments,store:reopened(store)});
+  const [state,note]=await at(next,id);assert.equal(state,"stalled");assert.match(note,says);assert.equal(cli.calls.length,0);
+  const after=(await next.rpc("SendMessage",message("m3","go on",{contextId:id}))).task;assert.equal(after.status.state,"TASK_STATE_COMPLETED");assert.notEqual(after.id,later.id);
+ }
+});
 test("HTTP agent card, authenticated A2A RPC endpoints, honest capabilities",async()=>{
  const p=new Provider({cli:new Fake(),environments});
  const server=createServer({provider:p,token:"test-token",publicUrl:"http://example.test/a2a"});
@@ -349,6 +383,18 @@ test("process-level fake executable verifies JSONL, stdin, native handoff and un
   const p=new Provider({cli,environments});
   const a=(await p.rpc("SendMessage",start("real-fixture","hello"))).task;assert.equal(a.status.state,"TASK_STATE_COMPLETED");assert.equal(a.artifacts[0].parts[0].text,"Result: hello");
   const b=(await p.rpc("SendMessage",message("r","resume",{contextId:a.contextId}))).task;assert.equal(b.artifacts[0].parts[0].text,"Result: resume");
+  // A turn that runs on ChatGPT's own page, said on stderr or in the event stream; then it has finished.
+  for(const busy of ["busy","busy-event"]){
+   await p.rpc("SendMessage",message(busy,busy,{contextId:a.contextId}));
+   const held=await p.rpc("sessions/status",{sessionId:a.contextId});assert.equal(held.state,"stalled");assert.match(held.pendingNote,/busy with another turn.*send it again once/);
+   assert.equal((await p.rpc("SendMessage",message(busy+"-after","resume",{contextId:a.contextId}))).task.artifacts[0].parts[0].text,"Result: resume");
+  }
+  const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+  try{
+   const odd=(await p.rpc("SendMessage",message("odd","odd",{contextId:a.contextId}))).task;
+   assert.deepEqual(log.mock.calls,[["Codex CLI failed for a reason this service does not know (thread "+thread+", exit 1), redacted: Error: widget stopped for […]"]]);
+   assert.doesNotMatch(JSON.stringify(odd),/widget/);
+  }finally{log.mockRestore();}
   const long="x".repeat(64000);
   assert.equal((await p.rpc("SendMessage",start("long-fixture",long))).task.artifacts[0].parts[0].text,"Result: "+long);
   await assert.rejects(cli.run({environmentId:"saved_test",prompt:"git-preflight"},()=>assert.fail("preflight returned a Cloud event")),error=>{
