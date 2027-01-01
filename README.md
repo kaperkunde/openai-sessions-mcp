@@ -269,6 +269,20 @@ publishing, and again from the published definition before `latest` and
 definition names its own; PCP finds newer ones through its `source`. Publish the API port, 8080, to
 the host's loopback only.
 
+Each image published from `main` has a signed build provenance (SLSA v1), made by
+`.github/workflows/container.yml` with GitHub's `actions/attest-build-provenance`
+before `latest` moves to it, and kept beside the image in the registry. It says
+which commit and workflow run built that digest, so PCP can check it before it
+updates the service by itself. Images published before this was added have none.
+To check one yourself:
+
+```sh
+gh attestation verify oci://ghcr.io/kaperkunde/openai-sessions-mcp@sha256:… \
+  --repo kaperkunde/openai-sessions-mcp \
+  --signer-workflow kaperkunde/openai-sessions-mcp/.github/workflows/container.yml \
+  --source-ref refs/heads/main
+```
+
 ### Without PCP
 
 Give the container a volume at `/data` and `MCP_AUTH_TOKEN`, then call
