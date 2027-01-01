@@ -113,8 +113,9 @@ export class Store{
 /** Whether a list of saved environments can be used: each with an id, a repository and a branch. */
 export const validEnvironments=list=>Array.isArray(list)&&list.every(e=>typeof e?.id==="string"&&e.id!==DEFAULT_ID&&ID.test(e.id)&&typeof nativeEnv(e)==="string"&&nativeEnv(e).length<=200&&CLOUD_ENV_ID.test(nativeEnv(e))&&REPO.test(e.repo)&&typeof e.branch==="string");
 export class Provider{
- constructor({cli,environments,store=new Store(),name="Codex cloud"}){
-  this.cli=cli;this.store=store;this.d=store.data;this.environments=environments;this.name=name;this.jobs=new Map();this.locks=new Set();
+ /** cloud: the environments made here and the account's (environments.mjs), or null for none. */
+ constructor({cli,environments,store=new Store(),name="Codex cloud",cloud=null}){
+  this.cloud=cloud;this.cli=cli;this.store=store;this.d=store.data;this.environments=environments;this.name=name;this.jobs=new Map();this.locks=new Set();
   if(!validEnvironments(environments))throw Error("Invalid saved-environment allowlist");
   // A turn that ran across a restart is never sent again by itself.
   for(const t of Object.values(this.d.tasks)){
@@ -186,7 +187,11 @@ export class Provider{
   const cut=(e,max)=>({...e,...(e.text===undefined?{}:{text:clean(e.text,max)})});
   return {recent:page.map(e=>cut(e,MAX_ITEM_CHARS)),nextCursor:older.length>page.length&&page.length?String(page.at(-1).seq):null,messages:all.filter(e=>e.kind==="assistant").slice(0,messages).map(({seq,at,text})=>cut({seq,at,text},MAX_MESSAGE_CHARS)),lastEventAt:all[0]?.at??null};
  }
- environmentList(limit){return [...this.environments.map(e=>({id:e.id,name:e.name??e.repo+"@"+e.branch,kind:"codex_cloud"})),{id:DEFAULT_ID,name:"Default Cloud project (repository default branch)",kind:"codex_cloud"}].slice(0,limit);}
+ async environmentList(limit){
+  const known=new Set(this.environments.flatMap(e=>[e.id,nativeEnv(e)]));
+  const more=(await this.cloud?.list()??[]).filter(e=>!known.has(e.id)&&!known.has(e.nativeId));
+  return [...this.environments.map(e=>({id:e.id,name:e.name??e.repo+"@"+e.branch})),{id:DEFAULT_ID,name:"Default Cloud project (repository default branch)"},...more].slice(0,limit).map(({id,name})=>({id,name,kind:"codex_cloud"}));
+ }
 
  /* Turns. */
  /**
@@ -201,6 +206,9 @@ export class Provider{
    const matches=this.environments.filter(e=>e.repo.toLowerCase()===repo.toLowerCase()&&(branch===undefined||e.branch===branch)&&(!environmentId||e.id===environmentId));
    if(matches.length===1)return matches[0];
    if(matches.length>1)throw new Refusal("Multiple saved Cloud environments match; choose an environment id (list_environments).");
+   const named=await this.namedEnv(environmentId);
+   const there=named?.repos.find(r=>r.repo.toLowerCase()===repo.toLowerCase()&&(branch===undefined||r.branch===branch));
+   if(there)return {id:named.id,nativeId:named.nativeId,repo,branch:there.branch};
    if(environmentId&&environmentId!==DEFAULT_ID)throw new Refusal("No saved Cloud environment of that id is configured for this exact repository and branch: choose one from list_environments, or leave the environment out.");
    if(!PROJECT_REPO.test(repo))throw new Refusal("Default Cloud project requires a valid GitHub owner/name.");
    if(branch===undefined)return {id:DEFAULT_ID,repo,project:true};
@@ -209,8 +217,12 @@ export class Provider{
    if(found.branch!==branch)throw new Refusal("The branch asked for is not the repository's default branch, and no saved Cloud environment is configured for this exact repository and branch (list_environments). Codex cloud's default project starts only on the default branch. Nothing was submitted.");
    return {id:DEFAULT_ID,repo,branch,project:true,projectDefaultVerified:true};
  }
- /** Where a start without a repository runs: the default Cloud environment, with no project in it. */
- noRepoEnv(environmentId){
+ /** An environment that is not configured, only for a start that names it: nothing else ever runs in one. */
+ async namedEnv(id){return id&&id!==DEFAULT_ID&&!this.environments.some(e=>e.id===id)?await this.cloud?.find(id)??null:null;}
+ /** Where a start without a repository runs: the default Cloud environment, with no project in it, or a named one that has none. */
+ async noRepoEnv(environmentId){
+  const named=await this.namedEnv(environmentId);
+  if(named?.repos.length===0)return {id:named.id,nativeId:named.nativeId};
   if(environmentId&&environmentId!==DEFAULT_ID)throw new Refusal("A saved Cloud environment belongs to its repository: name that repository too, or leave the environment out. Nothing was submitted.");
   return {id:DEFAULT_ID,project:true};
  }
@@ -273,7 +285,7 @@ export class Provider{
    if(!s.threadId&&s.repo)s.startCommit=await this.cli.startCommit?.(s.repo,s.branch)??undefined;
    await requireIncludedUsage(this.cli);
    accepted=true;status(t,S.WORKING);this.store.save();
-   await this.cli.run({...(s.repo?{environmentId:s.projectRepo?undefined:s.nativeEnvironmentId??s.environmentId,projectRepo:s.projectRepo}:{noRepo:true}),threadId:s.threadId,prompt:t.request.text+(s.threadId||!s.repo?"":branchNote(s))},event=>{this.absorb(s,t,event,turn);first();});
+   await this.cli.run({...(s.repo?{environmentId:s.projectRepo?undefined:s.nativeEnvironmentId??s.environmentId,projectRepo:s.projectRepo}:s.environmentId&&s.environmentId!==DEFAULT_ID?{environmentId:s.nativeEnvironmentId}:{noRepo:true}),threadId:s.threadId,prompt:t.request.text+(s.threadId||!s.repo?"":branchNote(s))},event=>{this.absorb(s,t,event,turn);first();});
    if(!turn.completed||turn.failed||!s.threadId||!turn.replies.size)throw new CliFailure("uncertain","Cloud completion could not be confirmed with a final reply. Inspect native Cloud before retrying.",true);
    this.complete(s,t,[...turn.replies.values()].at(-1));
   }catch(e){
@@ -349,8 +361,8 @@ export class Provider{
     if(typeof p.title!=="string"||p.title.length>200||!isTitle(p.title))throw bad("title must be one line of 1-200 visible characters");
     const title=p.title.trim();this.rename(s,title);return {title};
    }
-   case "environments/list":{const limit=positive(p.limit,50);return {environments:this.environmentList(limit),_meta:{[CODEX_META]:{bindings:this.environments.slice(0,limit).map(e=>({id:e.id,repo:e.repo,branch:e.branch}))}}};}
-   case "environments/get":case "environments/create":case "environments/update":case "environments/requirements":throw no("Managed Cloud CLI does not expose a documented environment management operation; configure and verify the saved environment in native Codex Cloud");
+   case "environments/list":{const limit=positive(p.limit,50);return {environments:await this.environmentList(limit),_meta:{[CODEX_META]:{bindings:this.environments.slice(0,limit).map(e=>({id:e.id,repo:e.repo,branch:e.branch}))}}};}
+   case "environments/get":case "environments/create":case "environments/update":case "environments/requirements":throw no("Environments are not managed over A2A, where no owner is asked: use the MCP tools create_environment and set_environment_hosts, then name the id at a start");
    case "usage/get":case "usage/plan":{try{return camel(await this.cli.planUsage());}catch{throw new RpcError(-32000,"Cannot verify included ChatGPT plan usage; no usable allowance is reported.");}}
    case "CancelTask":throw no("Native Cloud cancellation is not supported by this CLI adapter; use Codex Cloud");
    default:throw no("Method not supported");

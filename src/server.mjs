@@ -10,6 +10,7 @@ import {codexBackend} from "./backend.mjs";
 import {CodexSignIn} from "./signin.mjs";
 import {CloudCli} from "./cli.mjs";
 import {setupTool} from "./setup.mjs";
+import {CloudEnvironments,environmentTools} from "./environments.mjs";
 import {createSessionsMcpServer} from "@kaperkunde/agent-sessions/mcp";
 function matches(a,b){const x=Buffer.from(a??""),y=Buffer.from(b??"");return x.length===y.length&&timingSafeEqual(x,y);}
 // The longest task or message, also when its client writes every character as \uXXXX.
@@ -27,7 +28,7 @@ function sendWeb(res,response){
 }
 export function createServer({provider,token,publicUrl,backend=codexBackend(provider,{signin:new CodexSignIn({cli:provider.cli})})}){
  if(!token||!publicUrl)throw Error("Private bearer token and publicUrl are required");
- const mcp=createMcpHandler(()=>createSessionsMcpServer(backend,{extraTools:[setupTool(provider)]}),{legacy:"stateless",maxRequestBodySize:MAX_BODY_BYTES});
+ const mcp=createMcpHandler(()=>createSessionsMcpServer(backend,{extraTools:[setupTool(provider),...environmentTools(provider.cloud,backend)]}),{legacy:"stateless",maxRequestBodySize:MAX_BODY_BYTES});
  const reply=(res,code,obj)=>{res.writeHead(code,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(obj));};
  return http.createServer(async(req,res)=>{
   let id=null;
@@ -102,7 +103,8 @@ export function main(){
 }
 export function serve(c,token){
  const cli=new CloudCli({binary:c.codexBinary??"codex",codexHome:resolve(c.codexHome),cwd:c.cwd,timeoutMs:c.timeoutMs,githubToken:process.env.SESSIONS_GITHUB_TOKEN});
- const provider=new Provider({cli,environments:c.environments,store:new Store(resolve(c.stateFile))});
+ const store=new Store(resolve(c.stateFile));
+ const provider=new Provider({cli,environments:c.environments,store,cloud:new CloudEnvironments({cli,store})});
  const port=c.port??8080,host=c.host??"127.0.0.1";
  if(host!=="127.0.0.1"&&host!=="::1"&&!c.allowRemote)throw Error("Remote bind requires explicit allowRemote; configure TLS separately");
  return createServer({provider,token,publicUrl:c.publicUrl??"http://127.0.0.1:"+port+"/a2a"}).listen(port,host,()=>console.log("Codex Cloud sessions provider listening on "+host+":"+port));
