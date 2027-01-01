@@ -70,7 +70,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   async interrupt(id){return provider.interrupt(provider.session(id));},
   async start(spec){
    const [target]=spec.repos;
-   const env=target?await provider.resolveEnv({...target,environmentId:spec.environmentId}):provider.noRepoEnv(spec.environmentId);
+   const env=target?await provider.resolveEnv({...target,environmentId:spec.environmentId}):await provider.noRepoEnv(spec.environmentId);
    await signedIn();
    const s=provider.create(env,spec.title),t=provider.newTask(s,spec.task,randomUUID());
    let note;

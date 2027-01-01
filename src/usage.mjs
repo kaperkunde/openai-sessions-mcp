@@ -42,7 +42,7 @@ export async function requireIncludedUsage(cli,now=()=>Date.now()){
  try{plan=await cli.planUsage();}catch{throw unavailable();}
  if(!admissible(plan,now()))throw unavailable();
 }
-export function readPlanUsage({binary,env,cwd},timeoutMs=15000){
+export function readPlanUsage({binary,env,cwd},timeoutMs=15000,{refresh=false}={}){
  return new Promise((resolve,reject)=>{
   const p=spawn(binary,["app-server","--forced-login-method","chatgpt","--stdio"],{env,cwd,stdio:["pipe","pipe","ignore"]});
   let done=false,account,buffer="",bytes=0,stage=1;
@@ -57,7 +57,7 @@ export function readPlanUsage({binary,env,cwd},timeoutMs=15000){
    if(response.error||!response.result)return finish();
    if(stage===1){
     stage=2;send({jsonrpc:"2.0",method:"initialized",params:{}});
-    send({jsonrpc:"2.0",id:2,method:"account/read",params:{refreshToken:false}});
+    send({jsonrpc:"2.0",id:2,method:"account/read",params:{refreshToken:refresh}});
    }else if(stage===2){
     account=response.result;
     if(account.account?.type!=="chatgpt"||!includedPlans.has(account.account.planType))return finish();

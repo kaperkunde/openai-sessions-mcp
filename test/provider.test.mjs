@@ -65,7 +65,7 @@ test("start, resume same native thread, event status, task identity and idempote
 test("common alias maps to exact account-qualified saved Cloud ID",async()=>{
  const cli=new Fake(),nativeId="11111111-2222-4333-8444-555555555555~asenvcfg_fixture";
  const p=new Provider({cli,environments:[{...environments[0],nativeId}]});
- assert.equal(p.environmentList(1)[0].id,"saved_test");
+ assert.equal((await p.environmentList(1))[0].id,"saved_test");
  const a=(await p.rpc("SendMessage",start())).task;
  assert.equal(a.metadata[URI].start.environmentId,"saved_test");
  assert.equal(cli.calls[0].environmentId,nativeId);
@@ -367,7 +367,7 @@ test("HTTP agent card, authenticated A2A RPC endpoints, honest capabilities",asy
   const response=await (await fetch(url+"/a2a",{method:"POST",headers:{authorization:"Bearer test-token","a2a-version":"1.0"},body})).json();
   assert.equal(response.result.task.status.state,"TASK_STATE_COMPLETED");
   assert.equal((await p.rpc("usage/get")).fiveHour.usedPercent,12);assert.equal((await p.rpc("usage/plan")).weekly[0].key,"seven_day");
-  await assert.rejects(p.rpc("environments/create"),/not expose/);
+  await assert.rejects(p.rpc("environments/create"),/not managed over A2A.*create_environment/);
   await assert.rejects(p.rpc("CancelTask"),/not supported/);
   await assert.rejects(p.rpc("sessions/get",{sessionId:"__proto__"}),/not found/);
  }finally{await new Promise(r=>server.close(r));}

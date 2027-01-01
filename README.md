@@ -21,7 +21,9 @@ Both are behind the same bearer token and share one session store.
 | `get_session` | read | Last observed, not a live Cloud poll; `branch` is the branch the session pushed, compared on GitHub ([below](#the-branch-a-session-pushed)) |
 | `session_status` | read | State, events and replies of those sessions |
 | `plan_usage` | read | Included ChatGPT quota windows (5-hour and weekly), when verified from official account rate-limit RPC; no paid credit fallback |
-| `list_environments` | read | Saved environment bindings plus the default GitHub project option |
+| `list_environments` | read | Saved environment bindings, the default GitHub project option, those made here and the account's own saved ones |
+| `create_environment` | write, suggested **ask** | A new environment that reaches only the hosts named, published at once ([below](#environments-made-here)) |
+| `set_environment_hosts` | write, suggested **ask** | Replaces the hosts of one made here, and publishes it again |
 | `login_status` | read | Whether the CLI's ChatGPT login is there |
 | `start_session` | write | One repository, saved environment or default Cloud project, or [no repository](#repositories-and-branches); `connectors` only `false` |
 | `send_message` | write | Only once the previous turn is confirmed complete, or [lost](#turns-this-service-lost) |
@@ -148,6 +150,51 @@ confirmed is refused with its reason. The default project cannot be pinned to a
 branch, so verify the checkout there. The default start uses a temporary empty
 Git directory with a credential-free origin; no source is cloned here.
 
+### Environments made here
+
+`create_environment` takes a `name`, the `repos` it checks out (each on its
+default branch), `allowed_hosts` (at most 20 exact public names),
+`default_hosts` (OpenAI's package manager preset, which has GitHub's download
+hosts too; on unless turned off), and optionally a `setup_script` and a
+`toolchain`. It makes the environment private to the account, publishes it and
+answers an `environment.id` that `start_session` takes as `environment_id`,
+without `SESSIONS_ENVIRONMENTS_JSON`.
+
+**It widens what sessions reach**, so let PCP ask you each time. It never turns
+on all internet access: before it publishes, it checks that the draft allows the
+hosts asked for and no others, and after that the published environment too. The
+answer names them.
+
+- The CLI sends no repository beside a saved environment, so a start names one
+  the environment has. One made without `repos` takes only starts without `repo`.
+- Only a start that names an environment runs in it. Every other start goes
+  where it went before.
+- The name is its key: one of that name that is there is answered as it is, with
+  `created: false`. When an answer was lost, ask for the same again: it goes on
+  with the one it began. `set_environment_hosts` changes only those made here.
+- `provider_info` does not name the capability `environments.create` yet: the
+  shared package's entry for Codex has to have it first.
+
+OpenAI documents all this only for its web and desktop app. So the service makes
+the calls that app makes, with the Codex CLI's own ChatGPT sign-in and no other
+credential. They are all in `src/chatgpt-environments.mjs`:
+
+| Step | Call to `https://chatgpt.com` |
+| --- | --- |
+| List | `GET /api/codex-cloud/v1/environment-configs?scope=user\|workspace&limit=100&omitDraft=true` |
+| Look up a repository | `GET /backend-api/wham/github/repositories/search/all-installations`, or `/backend-api/wham/github/repositories/{id}` |
+| Make | `POST /api/codex-cloud/v1/environment-configs` with `start_onboarding: false`, so no setup chat spends the allowance |
+| Read | `GET /api/codex-cloud/v1/environment-configs/{id}` |
+| Save the hosts | `PATCH /api/codex-cloud/v1/environment-configs/{id}/draft` |
+| Publish | `POST /api/codex-cloud/v1/environment-configs/{id}/draft/approve` |
+
+Their form was read on 1 January 2027 from the client code that chatgpt.com
+serves to anybody; none was tried with a signed-in account. When OpenAI changes
+or refuses one, the tool says which step failed and that other sessions are not
+affected. `list_environments` then leaves the account's own out, and the
+service's log says so. Starting in one made here needs none of these calls;
+starting in another saved one of the account looks it up first.
+
 ### Settings
 
 - `MCP_AUTH_TOKEN` (or the older `A2A_TOKEN`), required: the transport bearer,
@@ -250,9 +297,10 @@ nothing is submitted. `/openapi.json` and `/auth/status` remain for older setups
 
 No prompt answering, side questions, archive, delete, compact, commands,
 models or token usage: Codex Cloud's CLI offers none of them, so the tools are not
-served and the A2A methods answer method-not-found. Environments cannot be
-read or changed. Sessions and events are only what this service observed
-while the CLI was attached.
+served and the A2A methods answer method-not-found. Environments are
+made, and their hosts changed, only as [described above](#environments-made-here).
+Sessions and events are only what this service observed while the CLI was
+attached.
 
 A rename changes only the title kept here, the one `start_session` set. Codex
 Cloud itself can rename a thread, but in CLI 0.180.0 only the interactive UI
@@ -275,7 +323,8 @@ checks, and post-mutation verification belong in the adapter contract.
 No secret contents in metadata, preview or logs; pass authorized secret
 references through the provider's documented mechanism. A provider with
 only saved-environment IDs must return unsupported for create/update, not
-fabricate results or invoke undocumented endpoints. PCP #344 tracks a
+fabricate results. Use OpenAI's documented ways first, and undocumented
+endpoints only where nothing else does the job. PCP #344 tracks a
 common cross-provider environment management extension.
 
 ## Identity, retry and state

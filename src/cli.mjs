@@ -235,6 +235,8 @@ export class CloudCli {
     return judgeChange({start,base:heads.get(from),head:heads.get(ref)},async(a,b)=>await compareCommits(repo,a,b)??(token?compareCommits(repo,a,b,token):null));
   }
   async planUsage(){return readPlanUsage(this);}
+  /** Has Codex renew its own sign-in, where it can; whether it did shows in its file. */
+  async refreshLogin(){await readPlanUsage(this,15000,{refresh:true}).catch(()=>{});}
   async auth(env=this.env) {
     return await new Promise((resolve,reject)=>{
       const p=spawn(this.binary,["login","status"],{env,cwd:this.cwd,stdio:["ignore","pipe","pipe"]});
