@@ -6,7 +6,7 @@
 // the title kept here: only Codex's interactive UI can rename the Cloud thread.
 import {randomUUID} from "node:crypto";
 import {BackendFailure,markStarted,Refusal,SignedOut} from "@kaperkunde/agent-sessions";
-import {sessionUrl,DEFAULT_NOTE,NO_REPO_NOTE,LIST_NOTE,S,VERSION} from "./provider.mjs";
+import {UNVERIFIED_ALLOWANCE,sessionUrl,DEFAULT_NOTE,NO_REPO_NOTE,LIST_NOTE,S,VERSION} from "./provider.mjs";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** startWaitMs: how long a start or send waits for Cloud's first word. */
@@ -26,7 +26,10 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   clearTimeout(timer);
   if(late)return "Codex cloud has not confirmed the submission yet: read session_status, and do not send it again.";
   if(t.wait==="auth")throw new SignedOut("Codex cloud is signed out. Nothing was submitted.");
-  if(t.admissionDenied)throw new Refusal("Included ChatGPT allowance is not verified or is exhausted. Nothing was submitted.");
+  // A start that Cloud stopped after it named the thread did make a session: its note says how it goes on.
+  if(t.limit&&(t.limit.unsent||!s.threadId||t.id!==s.id+":0"))throw new Refusal(provider.pendingNote(s));
+  if(t.limit)return provider.pendingNote(s);
+  if(t.admissionDenied)throw new Refusal(UNVERIFIED_ALLOWANCE);
   if(t.wait==="unsent")throw new (t.unsent==="busy"?Refusal:BackendFailure)(provider.pendingNote(s));
   if(t.status.state===S.FAILED)throw new BackendFailure("Could not verify the ChatGPT login. Nothing was submitted.");
   if(t.wait==="lost")throw new BackendFailure("Codex cloud did not confirm the message. "+provider.pendingNote(s));
@@ -43,8 +46,8 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   notes:{
    list_sessions:"These sessions cannot be deleted or archived from here: Codex cloud's CLI offers neither for a Cloud thread.",
    start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. A named branch may use the default project only when GitHub confirms, immediately before launch, that it is the repository's default (a private repository needs the service's own read-only GitHub token for that; otherwise leave the branch out to start on the default); this is not a native pinned branch. No local repository is cloned. With repo left out, it runs in the default Cloud environment without a repository, and none can be attached to it later; leave branch and any saved environment out too. Each session on a repository is told to push to a branch of its own; get_session gives it as branch once GitHub shows it with changes, and null while nothing is known to be pushed; its pending_note says when that could not be checked, which does not mean that nothing was pushed.",
-   send_message:"Codex cloud takes a message only once the previous turn is confirmed complete. The exception is a session in state stalled: this service lost its turn (it restarted, or the turn ran for more than 12 hours) and cannot look it up again, or a later message failed or found the thread busy with another turn. Its pending_note says which. Check in Codex cloud that no turn is running, then send a message to go on in the same thread.",
-   interrupt_session:"Codex cloud cannot cancel a turn: it answers acknowledged: false and the turn goes on; stop it in Codex cloud.",
+   send_message:"Codex cloud takes a message only once the previous turn is confirmed complete. The exception is a session in state stalled: this service lost its turn (it restarted, or the turn ran for more than 12 hours) and cannot look it up again, or a later message failed or found the thread busy with another turn. Its pending_note says which. Check in Codex cloud that no turn is running, then send a message to go on in the same thread. A session that a usage limit stopped takes a message after the reset. Its pending_note says whether this service goes on with it by itself then, also with a message refused for the limit: do not send that one again.",
+   interrupt_session:"Codex cloud cannot cancel a turn: it answers acknowledged: false and the turn goes on; stop it in Codex cloud. A session that a usage limit stopped does not go on by itself after this.",
    rename_session:"It is the title this service keeps, also while a turn runs: Codex cloud's CLI cannot rename a thread from here, so Codex cloud's own page keeps its name for it.",
   },
   sessionId(value){

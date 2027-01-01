@@ -10,6 +10,7 @@ import {codexBackend} from "./backend.mjs";
 import {CodexSignIn} from "./signin.mjs";
 import {CloudCli} from "./cli.mjs";
 import {setupTool} from "./setup.mjs";
+import {Waker} from "./wake.mjs";
 import {CloudEnvironments,environmentTools} from "./environments.mjs";
 import {createSessionsMcpServer} from "@kaperkunde/agent-sessions/mcp";
 function matches(a,b){const x=Buffer.from(a??""),y=Buffer.from(b??"");return x.length===y.length&&timingSafeEqual(x,y);}
@@ -104,9 +105,11 @@ export function main(){
 export function serve(c,token){
  const cli=new CloudCli({binary:c.codexBinary??"codex",codexHome:resolve(c.codexHome),cwd:c.cwd,timeoutMs:c.timeoutMs,githubToken:process.env.SESSIONS_GITHUB_TOKEN});
  const store=new Store(resolve(c.stateFile));
- const provider=new Provider({cli,environments:c.environments,store,cloud:new CloudEnvironments({cli,store})});
+ const provider=new Provider({cli,environments:c.environments,store,cloud:new CloudEnvironments({cli,store}),wakes:c.wakeAfterLimit!==false});
  const port=c.port??8080,host=c.host??"127.0.0.1";
  if(host!=="127.0.0.1"&&host!=="::1"&&!c.allowRemote)throw Error("Remote bind requires explicit allowRemote; configure TLS separately");
- return createServer({provider,token,publicUrl:c.publicUrl??"http://127.0.0.1:"+port+"/a2a"}).listen(port,host,()=>console.log("Codex Cloud sessions provider listening on "+host+":"+port));
+ const server=createServer({provider,token,publicUrl:c.publicUrl??"http://127.0.0.1:"+port+"/a2a"});
+ server.once("close",new Waker(provider).start());
+ return server.listen(port,host,()=>console.log("Codex Cloud sessions provider listening on "+host+":"+port));
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url)main();

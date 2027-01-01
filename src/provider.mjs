@@ -7,7 +7,8 @@ import {dirname} from "node:path";
 import {clean,DEFAULT_LIMITS,isTitle,MAX_ITEM_CHARS,MAX_MESSAGE_CHARS,Refusal,NotFound} from "@kaperkunde/agent-sessions";
 import pkg from "../package.json" with {type:"json"};
 import {CliFailure,THREAD_ID,CLOUD_ENV_ID,PROJECT_REPO} from "./cli.mjs";
-import {requireIncludedUsage,UsageUnavailable} from "./usage.mjs";
+import {fullUntil,requireIncludedUsage,UsageUnavailable} from "./usage.mjs";
+import {toWake} from "./wake.mjs";
 export const URI="urn:kaperkunde:a2a:coding-sessions:v1";
 export const VERSION=pkg.version;
 /** Where this provider's own fields go in _meta: not part of the protocol. */
@@ -70,6 +71,10 @@ const UNSENT={
  login:"The ChatGPT login could not be checked, so the last message was not submitted.",
  busy:"Codex cloud was busy with another turn in this thread, such as one started on ChatGPT's own page, and did not take the last message.",
 };
+/** A turn refused because no included allowance was confirmed: no reset is known to help. */
+export const UNVERIFIED_ALLOWANCE="Included ChatGPT allowance could not be verified. Nothing was submitted.";
+/** What a session stopped by the usage limit is told after the reset. */
+const GO_ON="The usage limit that stopped your last turn has reset. Go on where you stopped. If that work is done already, say so and change nothing.";
 /** What the restart note of an earlier version began with: those turns were locked for good. */
 const OLD_RESTART="Provider restarted while Cloud work may have been submitted.";
 /** A turn that stopped here without an end: its session takes a message again. */
@@ -113,8 +118,9 @@ export class Store{
 /** Whether a list of saved environments can be used: each with an id, a repository and a branch. */
 export const validEnvironments=list=>Array.isArray(list)&&list.every(e=>typeof e?.id==="string"&&e.id!==DEFAULT_ID&&ID.test(e.id)&&typeof nativeEnv(e)==="string"&&nativeEnv(e).length<=200&&CLOUD_ENV_ID.test(nativeEnv(e))&&REPO.test(e.repo)&&typeof e.branch==="string");
 export class Provider{
- /** cloud: the environments made here and the account's (environments.mjs), or null for none. */
- constructor({cli,environments,store=new Store(),name="Codex cloud",cloud=null}){
+ /** wakes: whether sessions a usage limit stopped go on after its reset (wake.mjs). cloud: the environments made here and the account's (environments.mjs), or null for none. */
+ constructor({cli,environments,store=new Store(),name="Codex cloud",cloud=null,wakes=true}){
+  this.wakes=wakes;
   this.cloud=cloud;this.cli=cli;this.store=store;this.d=store.data;this.environments=environments;this.name=name;this.jobs=new Map();this.locks=new Set();
   if(!validEnvironments(environments))throw Error("Invalid saved-environment allowlist");
   // A turn that ran across a restart is never sent again by itself.
@@ -125,7 +131,7 @@ export class Provider{
    const followup=t.wait==="uncertain"&&!old&&s.threadId&&t.id!==s.id+":0";
    if(!old&&!followup&&!running.has(t.status.state))continue;
    // SUBMITTED is saved before the checks ahead of a submission, WORKING right before the submission itself.
-   if(t.status.state===S.SUBMITTED)this.unsent(s,t,"restart");
+   if(t.status.state===S.SUBMITTED)t.woke?this.limit(s,t,{...t.woke,unsent:true}):this.unsent(s,t,"restart");
    else if(followup)t.status.state===S.FAILED?this.unsent(s,t,"login"):this.lose(s,t,"followup");
    else this.lose(s,t,"restart");
    s.updatedAt=now();delete s.interruptAsked;
@@ -141,8 +147,8 @@ export class Provider{
  find(id){return typeof id!=="string"?undefined:Object.hasOwn(this.d.sessions,id)?this.d.sessions[id]:Object.values(this.d.sessions).find(x=>x.threadId===id);}
  session(id){const s=this.find(id);if(!s)throw new NotFound("No session of that id was started through this service.");return s;}
  task(id){const t=typeof id==="string"&&Object.hasOwn(this.d.tasks,id)?this.d.tasks[id]:null;if(!t)throw missing();return t;}
- view(t,h){const {wait,need,lost,unsent,recovers,request,events,...x}=clone(t);if(h!==undefined)x.history=h>0?x.history.slice(-h):[];return x;}
- state(s){const t=this.d.tasks[s.lastTask];if(!t)return "unknown";if(running.has(t.status.state))return "working";if(t.wait==="native")return t.need==="question"?"needs_answer":"needs_permission";if(stalled(t))return "stalled";if(t.wait)return "unknown";return t.status.state===S.COMPLETED?"waiting":"unknown";}
+ view(t,h){const {wait,need,lost,unsent,limit,woke,recovers,request,events,...x}=clone(t);if(h!==undefined)x.history=h>0?x.history.slice(-h):[];return x;}
+ state(s){const t=this.d.tasks[s.lastTask];if(!t)return "unknown";if(running.has(t.status.state))return "working";if(t.wait==="native")return t.need==="question"?"needs_answer":"needs_permission";if(stalled(t))return "stalled";if(t.limit)return s.threadId?"waiting":"unknown";if(t.wait)return "unknown";return t.status.state===S.COMPLETED?"waiting":"unknown";}
  pendingNote(s){
   const t=this.d.tasks[s.lastTask];if(!t)return null;
   if(running.has(t.status.state))return s.interruptAsked?"Codex cloud cannot cancel a turn, so it goes on: stop it in Codex cloud.":null;
@@ -151,9 +157,20 @@ export class Provider{
   if(t.wait==="unsent")return UNSENT[t.unsent??"restart"]+" "+(!s.threadId?"Start a new session.":t.unsent==="busy"?"Nothing is sent again by itself: send it again once Codex cloud has finished that turn.":"Send it again.");
   if(t.wait==="uncertain")return "The turn's end could not be confirmed"+(t.diagnostic?" ("+t.diagnostic+")":"")+": inspect Codex cloud before sending more. Nothing is retried.";
   if(t.wait==="auth")return "Codex cloud was signed out, so the last message was not submitted.";
-  if(t.admissionDenied)return "Included ChatGPT allowance is not verified or is exhausted. Nothing was submitted.";
+  if(t.limit)return this.limitNote(s,t);
+  if(t.admissionDenied)return UNVERIFIED_ALLOWANCE;
   if(t.wait==="repo")return "No repository was named yet (an A2A start): nothing was submitted.";
   return null;
+ }
+ /** Why a usage limit stopped it. Kaido knows a limit by the first three words. */
+ limitReason({until,unsent}){return "Usage limit reached: "+(unsent?"the included ChatGPT allowance is used up":"Codex cloud stopped the last turn")+(until?", until "+until:"; when it resets is not known")+".";}
+ limitNote(s,t){
+  const {limit}=t,sends=limit.unsent?"sends the last message":"tells it to go on";
+  return this.limitReason(limit)+(limit.unsent?" Nothing was submitted.":"")+" "+(
+   !s.threadId?"Start a new session after the reset.":
+   limit.stopped?"It was asked to stop, so it does not go on by itself: send a message after the reset.":
+   this.wakes&&toWake(limit)?"This service "+sends+" by itself soon after "+limit.wakeAt+", unless another message is sent first: do not send the same again.":
+   "It does not go on by itself: send a message after the reset.");
  }
  /** pendingNote, and what is not known of the push: a null branch without this was checked. */
  detailNote(s){return [this.pendingNote(s),this.locks.has(s.id)?null:PUSH_NOTE[s.push]?.(ownBranch(s))].filter(Boolean).join(" ")||null;}
@@ -161,8 +178,11 @@ export class Provider{
  listed(s){return {...this.basics(s),launch_id:null};}
  detail(s){
   const state=this.state(s);
-  return {...this.basics(s),worker_status:state==="working"?"running":state==="waiting"?"idle":state.startsWith("needs_")?"requires_action":null,connection_status:state==="stalled"?"disconnected":null,environment_id:s.environmentId??null,environment_kind:"codex_cloud",created_at:s.createdAt??null,branch:["changed","unverified"].includes(s.push)?ownBranch(s):null,model:null,summary:null,summary_as_of:null,url:sessionUrl(s.threadId),native_id:s.threadId??null,limited:null,usage:null};
+  return {...this.basics(s),worker_status:state==="working"?"running":state==="waiting"?"idle":state.startsWith("needs_")?"requires_action":null,connection_status:state==="stalled"?"disconnected":null,environment_id:s.environmentId??null,environment_kind:"codex_cloud",created_at:s.createdAt??null,branch:["changed","unverified"].includes(s.push)?ownBranch(s):null,model:null,summary:null,summary_as_of:null,url:sessionUrl(s.threadId),native_id:s.threadId??null,limited:this.limitOf(s),usage:null};
  }
+ limitOf(s){const limit=this.d.tasks[s.lastTask]?.limit;return limit?{until:limit.until,reason:this.limitReason(limit)}:null;}
+ /** The sessions a usage limit stopped that have a thread to go on in, the longest waiting first. */
+ limited(){return Object.values(this.d.sessions).map(s=>({s,t:this.d.tasks[s.lastTask]})).filter(({s,t})=>t?.limit&&s.threadId&&!this.locks.has(s.id)).sort((a,b)=>a.t.limit.at.localeCompare(b.t.limit.at));}
  /**
   * Looks once what the session pushed to its branch, unless a change is known, a
   * turn still runs or none was submitted. Codex's event stream does not tell:
@@ -233,7 +253,7 @@ export class Provider{
  blocked(s){
   const previous=this.d.tasks[s.lastTask];
   if(this.locks.has(s.id))return "Session is busy: Codex cloud takes no message while a turn runs. Wait until session_status says waiting.";
-  if(previous&&stalled(previous))return s.threadId?null:this.pendingNote(s);
+  if(previous&&(stalled(previous)||previous.limit))return s.threadId?null:this.pendingNote(s);
   if(!previous||!terminal.has(previous.status.state)||previous.wait||!s.threadId)return "Previous turn is not confirmed complete; inspect native Cloud before more work";
   return null;
  }
@@ -263,6 +283,18 @@ export class Provider{
  }
  /** A message that was not submitted: its session takes it again. */
  unsent(s,t,why){t.wait="unsent";t.unsent=why;s.lastEnd=s.seq;status(t,S.FAILED,UNSENT[why]);}
+ /** A turn the usage limit stopped, or kept from being submitted: its session takes a message again. */
+ limit(s,t,limit){
+  t.wait=undefined;t.limit={at:now(),wakeAt:limit.until,...limit,stopped:limit.stopped||s.interruptAsked===true};s.lastEnd=s.seq;
+  status(t,S.FAILED,this.limitNote(s,t));
+ }
+ /** Goes on with a session after the reset: with the message that was not submitted, or where its turn stopped. */
+ wake(s,t){
+  const {unsent,silent,branchNote}=t.limit;
+  const next=this.newTask(s,unsent?t.request.text:GO_ON+(silent?" If you had not begun, this was the message:\n\n"+t.request.text:""),randomUUID());
+  next.woke=t.limit;next.request.branchNote=branchNote;
+  return this.launch(s,next);
+ }
  complete(s,t,answer){
   t.artifacts=[{artifactId:t.id+":result",name:"result",parts:[{text:answer}]}];s.lastEnd=this.event(s,t,"result",answer,"success").seq;status(t,S.COMPLETED);
  }
@@ -278,6 +310,8 @@ export class Provider{
  async run(s,t,first){
   // A session with a thread stays open whatever fails: its next message goes on there.
   let accepted=false;const followup=!!s.threadId,turn={replies:new Map(),completed:false,failed:false};
+  // A first message, also when it is sent again because the limit met it.
+  const noted=!!s.repo&&(!s.threadId||t.request.branchNote===true);
   try{
    // Explicit auth gate before starting/resuming. Failure here is safe to retry.
    await this.cli.auth();
@@ -285,16 +319,20 @@ export class Provider{
    if(!s.threadId&&s.repo)s.startCommit=await this.cli.startCommit?.(s.repo,s.branch)??undefined;
    await requireIncludedUsage(this.cli);
    accepted=true;status(t,S.WORKING);this.store.save();
-   await this.cli.run({...(s.repo?{environmentId:s.projectRepo?undefined:s.nativeEnvironmentId??s.environmentId,projectRepo:s.projectRepo}:s.environmentId&&s.environmentId!==DEFAULT_ID?{environmentId:s.nativeEnvironmentId}:{noRepo:true}),threadId:s.threadId,prompt:t.request.text+(s.threadId||!s.repo?"":branchNote(s))},event=>{this.absorb(s,t,event,turn);first();});
+   await this.cli.run({...(s.repo?{environmentId:s.projectRepo?undefined:s.nativeEnvironmentId??s.environmentId,projectRepo:s.projectRepo}:s.environmentId&&s.environmentId!==DEFAULT_ID?{environmentId:s.nativeEnvironmentId}:{noRepo:true}),threadId:s.threadId,prompt:t.request.text+(noted?branchNote(s):"")},event=>{this.absorb(s,t,event,turn);first();});
    if(!turn.completed||turn.failed||!s.threadId||!turn.replies.size)throw new CliFailure("uncertain","Cloud completion could not be confirmed with a final reply. Inspect native Cloud before retrying.",true);
    this.complete(s,t,[...turn.replies.values()].at(-1));
   }catch(e){
-   if(!accepted&&e.kind==="auth"){t.wait="auth";status(t,S.AUTH_REQUIRED,"Sign in to the authorized ChatGPT workspace (the sign-in page in PCP, or the dedicated Codex CLI home). Then resend the held message; nothing was submitted.");}
-   else if(!accepted&&e instanceof UsageUnavailable){t.admissionDenied=true;t.wait=undefined;s.lastEnd=s.seq;status(t,S.FAILED,"Included ChatGPT allowance is not verified or is exhausted. Nothing was submitted.");}
+   if(!accepted&&e.kind==="auth"&&!t.woke){t.wait="auth";status(t,S.AUTH_REQUIRED,"Sign in to the authorized ChatGPT workspace (the sign-in page in PCP, or the dedicated Codex CLI home). Then resend the held message; nothing was submitted.");}
+   else if(!accepted&&e instanceof UsageUnavailable&&fullUntil(e.plan))this.limit(s,t,{until:fullUntil(e.plan),unsent:true,branchNote:noted});
+   else if(!accepted&&e instanceof UsageUnavailable){t.admissionDenied=true;t.wait=undefined;s.lastEnd=s.seq;status(t,S.FAILED,UNVERIFIED_ALLOWANCE);}
    else if(!accepted&&followup)this.unsent(s,t,"login");
    else if(!accepted){status(t,S.FAILED,"Could not verify an authorized ChatGPT login. Nothing was submitted.");t.wait="uncertain";}
    else {if(e instanceof CliFailure&&e.diagnostic)t.diagnostic=e.diagnostic;if(THREAD_ID.test(e.threadId)&&(!s.threadId||s.threadId===e.threadId)){s.threadId=e.threadId;this.noteStart(s,t);}
-    if(followup&&e.kind==="busy")this.unsent(s,t,"busy");
+    if(e.kind==="limit"&&!turn.completed){
+     const silent=!turn.replies.size;
+     this.limit(s,t,{until:fullUntil(await this.cli.planUsage().catch(()=>null)),silent,branchNote:noted&&silent});
+    }else if(followup&&e.kind==="busy")this.unsent(s,t,"busy");
     else if(e.kind==="timeout"||followup&&e.kind!=="input")this.lose(s,t,e.kind==="timeout"?"timeout":"followup");
     else{t.wait=e.kind==="input"?"native":"uncertain";if(t.wait==="native")t.need=e.need??"permission";status(t,S.INPUT_REQUIRED,e.kind==="input"?"Codex Cloud requires native input or approval. Open Codex Cloud; this provider cannot answer it.":"Cloud work may be submitted or incomplete. Inspect native Codex Cloud before any retry; the provider will not retry automatically.");}}
   }finally{s.updatedAt=now();delete s.interruptAsked;(t.metadata[CODEX_META]??={}).sessionState=t.status.state;this.store.save();}
@@ -370,7 +408,9 @@ export class Provider{
  }
  /** The title kept here, as a start's is: the CLI cannot name a Cloud thread. */
  rename(s,title){s.title=title;this.store.save();}
- /** The CLI cannot cancel a Cloud turn: never acknowledged; the session's note says so. */
- interrupt(s){if(this.locks.has(s.id)){s.interruptAsked=true;this.store.save();}return false;}
+ /** The CLI cannot cancel a Cloud turn: never acknowledged; the session's note says so. One that a limit stopped is not woken. */
+ interrupt(s){
+  const limit=this.d.tasks[s.lastTask]?.limit;if(limit&&!this.locks.has(s.id)){limit.stopped=true;this.store.save();}
+  if(this.locks.has(s.id)){s.interruptAsked=true;this.store.save();}return false;}
 }
 export const LIST_NOTE="Only sessions started through this service; other Codex cloud threads are not listed.";

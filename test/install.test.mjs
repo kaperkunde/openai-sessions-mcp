@@ -65,7 +65,9 @@ test("an empty volume starts and asks for the sign-in only; an unusable list say
    assert.equal(started,false);assert.match(log,/Setup: SESSIONS_ENVIRONMENTS_JSON is not a list/);assert.ok(!log.includes(token));
    assert.ok(!(await readdir(data)).includes("config.json"));
   }
-  const service=await launched(data,binary,{SESSIONS_ENVIRONMENTS_JSON:""});
+  const unclear=await launched(data,binary,{SESSIONS_WAKE_AFTER_LIMIT:"maybe"});
+  assert.equal(unclear.started,false);assert.match(unclear.log,/Setup: SESSIONS_WAKE_AFTER_LIMIT is on or off/);
+  const service=await launched(data,binary,{SESSIONS_ENVIRONMENTS_JSON:"",SESSIONS_WAKE_AFTER_LIMIT:"off"});
   const status=await service.call("setup_status");
   assert.deepEqual([status.state,status.saved_environments,status.private_branch_lookup],["setup_required",0,false]);
   assert.deepEqual((await service.call("list_environments")).environments.map(e=>e.id),["codex_default"]);

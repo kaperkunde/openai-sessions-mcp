@@ -26,8 +26,8 @@ Both are behind the same bearer token and share one session store.
 | `set_environment_hosts` | write, suggested **ask** | Replaces the hosts of one made here, and publishes it again |
 | `login_status` | read | Whether the CLI's ChatGPT login is there |
 | `start_session` | write | One repository, saved environment or default Cloud project, or [no repository](#repositories-and-branches); `connectors` only `false` |
-| `send_message` | write | Only once the previous turn is confirmed complete, or [lost](#turns-this-service-lost) |
-| `interrupt_session` | write | Always `acknowledged: false`: Codex Cloud cannot cancel |
+| `send_message` | write | Only once the previous turn is confirmed complete, [lost](#turns-this-service-lost), or [stopped by a usage limit](#after-a-usage-limit) |
+| `interrupt_session` | write | Always `acknowledged: false`: Codex Cloud cannot cancel. A session stopped by a usage limit is then not [woken](#after-a-usage-limit) |
 | `rename_session` | write | The title this service keeps and lists; the thread's name in Codex Cloud stays |
 | `login_start` | write | Starts `codex login` and answers its address |
 | `login_finish` | write | Takes the address the browser ended on |
@@ -82,7 +82,7 @@ restart, past that limit, or when a later message fails, `session_status` says `
 | The thread was busy with another turn, such as one started on ChatGPT's own page | Nothing was taken: send the message again once that turn has finished |
 | The message was not submitted: the service stopped first, or could not check the login | Send it again, or start again if it was the first |
 
-Nothing is sent again by itself, and the lost turn's own last message is not
+None of these is sent again by itself, and the lost turn's own last message is not
 fetched: ask for it in the next message. Sessions that an earlier version locked
 after a failed later message are `stalled` from the next start on.
 
@@ -90,6 +90,38 @@ When the CLI fails for a reason this service does not know, its log gets one lin
 that starts with `Codex CLI failed`, with the thread, the exit code and the CLI's
 last words. Only plain words are left in it: quoted text, names, addresses, paths
 and ids are masked.
+
+### After a usage limit
+
+A session that the account's usage limit stopped is `waiting`, and `get_session`
+has `limited`: the reason, and until when, read from the account's plan (the later
+reset when both windows are full; null when it is not known). That is so when
+
+- Codex Cloud ended the turn with its words for a reached usage limit. Another
+  failure, also a rate limit or empty credits, leaves the turn
+  [lost](#turns-this-service-lost) or unconfirmed, as it may still run.
+- a message was refused here before it was submitted, because the included
+  allowance was used up. The refusal starts with `Usage limit reached`.
+
+It takes a message after the reset. Unless that is turned off, this service also
+goes on with it by itself: it sends the refused message, or tells the session to
+go on where it stopped. `pending_note` says whether it will, and from when.
+
+- One session at a time, 5 minutes apart, the one that waits longest first, and
+  each at most once per reset. This is kept on the volume, so a restart neither
+  forgets nor repeats it.
+- Before each one the plan is read again. When a window is 90% used or more, the
+  rest wait for that window's reset. It never runs on paid credits.
+- Nothing is sent when another message went in first, after `interrupt_session`,
+  more than 24 hours late (the service was down or signed out), or when the reset
+  could not be read within an hour of the stop.
+- Of several refused messages only the last is sent. A refused **start** is not:
+  nothing exists in Codex Cloud yet, so start again after the reset.
+- A message sent on ChatGPT's own page is not seen here, unless its turn still
+  runs: then Cloud takes no other.
+
+`SESSIONS_WAKE_AFTER_LIMIT=off` turns it off for the whole service
+(`"wakeAfterLimit": false` in a source install's config).
 
 ## Installing
 
@@ -213,6 +245,9 @@ starting in another saved one of the account looks it up first.
   It is sent only to `api.github.com`, only after the public lookup failed, and is
   never passed to Codex or git, stored, logged or returned. It gives Codex Cloud no access: that is the workspace's own GitHub connection.
   Without it, leave the branch out to start on a private repository's default.
+- `SESSIONS_WAKE_AFTER_LIMIT` is optional: `off` leaves sessions that a usage limit
+  stopped [waiting for a message](#after-a-usage-limit). Empty or `on`: they go on
+  by themselves after the reset.
 - `SESSIONS_PUBLIC_URL` is optional: the address on the A2A agent card.
 
 ### Upgrades and the volume
@@ -255,7 +290,8 @@ binds loopback by default.
   must report a ChatGPT login before every turn.
 - Before every turn the account's official rate limits are read too. A missing,
   ambiguous, credit-backed or exhausted allowance is refused before anything is
-  submitted, and the refusal is not replayed. It is a check at that moment, not
+  submitted, and a refused message is sent later only [after a
+  reset](#after-a-usage-limit), with the same checks. It is a check at that moment, not
   a billing guarantee: set the workspace's spend controls as well.
 - There is **no** fallback to local exec, an API key, the OpenAI API or paid
   credits.
