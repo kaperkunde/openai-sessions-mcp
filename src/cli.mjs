@@ -11,6 +11,9 @@ export const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 export class CliFailure extends Error {
   constructor(kind, message, uncertain = false, threadId = null, need = null, diagnostic = null) { super(message); this.kind=kind; this.uncertain=uncertain; this.threadId=threadId; this.need=need; this.diagnostic=diagnostic; }
 }
+// What CLI 0.180.0 and its server say when a thread already runs a turn, such as one started on ChatGPT's own page.
+const BUSY=/thread already has an active (?:or pending )?turn/i;
+const UNCLASSIFIED="Unclassified CLI failure";
 // Classify only fixed categories, never retain or return raw stderr, URLs, tokens or response bodies.
 export function cloudFailureCategory(stderr){
  if(stderr.includes("Not inside a trusted directory and --skip-git-repo-check was not specified."))return "Local Git-directory preflight failed";
@@ -21,7 +24,21 @@ export function cloudFailureCategory(stderr){
  if(/HTTP (?:401|403)|status (?:401|403)|unauthorized|forbidden|not authenticated|sign in|not signed in/i.test(stderr))return "Cloud authentication or access rejected";
  if(/TLS|certificate|DNS|network|connection|transport|timed out|timeout|could not connect/i.test(stderr))return "Cloud transport failure";
  if(/JSON-RPC|invalid params|preflight|not supported/i.test(stderr))return "Cloud request rejected";
- return "Unclassified CLI failure";
+ return UNCLASSIFIED;
+}
+/**
+ * What the service's log may keep of a failure no category fits: its last lines,
+ * with only plain words and HTTP statuses left in. Quoted text, names, addresses,
+ * paths, ids, and what follows a credential's label are masked.
+ */
+export function failureClue(text){
+ const lines=text.replace(/\x1b\[[0-9;]*[A-Za-z]/g,"").split(/[\r\n]+/).map(l=>l.trim()).filter(Boolean).slice(-3);
+ const word=(w,i)=>/^[(]?(?:[a-z]{1,16}(?:'[a-z]{1,2})?|[1-5]\d\d|Codex|Cloud|ChatGPT|HTTP|RPC|JSON|Error|Caused)[).,:;!?]*$/.test(w)||i===0&&/^[A-Z][a-z]{1,15}[.,:;]?$/.test(w)?w:"[…]";
+ return lines.map(l=>l
+  .replace(/(?<![A-Za-z])(["'`]).*?(?:\1(?![A-Za-z])|$)/g," […] ")
+  .replace(/\b(password|passwd|secret|token|key|cookie|authorization|credential|code)s?\s*[:=].*$/i,"$1: […]")
+  .replace(/\bbearer\b.*$/i,"[…]")
+  .split(/\s+/).filter(Boolean).map(word).join(" ").replace(/\[…\](?: \[…\])+/g,"[…]")).join(" | ").slice(0,400)||"no text";
 }
 // What a native stop waits on. The CLI only says so in words: a line that names
 // an approval or permission is a permission prompt, one that names only input,
@@ -251,7 +268,7 @@ export class CloudCli {
     return await new Promise((resolve,reject)=>{
       const childEnv=projectDir?{...this.env,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_COUNT:"0"}:this.env;
       const p=spawn(this.binary,args,{env:childEnv,cwd:projectDir??this.cwd,stdio:["pipe","pipe","pipe"]});
-      let done=false,stderr="",malformed=false,callbackFailed=false;
+      let done=false,stderr="",reported="",malformed=false,callbackFailed=false;
       p.stderr.on("data",b=>{stderr=(stderr+b.toString()).slice(-8192);});
       const lines=createInterface({input:p.stdout,crlfDelay:Infinity});
       lines.on("line",line=>{
@@ -260,6 +277,9 @@ export class CloudCli {
           if(line.length>2000000){malformed=true;return;}
           const event=JSON.parse(line);
           if(!event||typeof event.type!=="string"){malformed=true;return;}
+          // With --json the CLI may say why it failed here instead; kept only to classify it.
+          const why=event.type==="error"?event.message:event.type==="turn.failed"?event.error?.message:null;
+          if(typeof why==="string")reported=(reported+why+"\n").slice(-8192);
           onEvent(event);
         }catch(e){if(e instanceof SyntaxError)malformed=true;else callbackFailed=true;}
       });
@@ -276,8 +296,14 @@ export class CloudCli {
         if(/check cloud thread .*before retrying submission/i.test(stderr))return finish(new CliFailure("uncertain","Cloud submission outcome is uncertain; inspect the native thread before retrying.",true,threadId));
         const need=nativeNeed(stderr);
         if(need)return finish(new CliFailure("input","Codex Cloud requires your input or approval. Continue in the native Codex Cloud UI; this provider cannot answer it.",true,threadId,need));
+        const said=reported+stderr;
+        if(code!==0&&BUSY.test(said))return finish(new CliFailure("busy","Codex Cloud is running another turn in this thread and did not take the message. Try again once it has finished.",false,threadId));
         if(callbackFailed||malformed)return finish(new CliFailure("uncertain","Cloud event stream could not be processed completely; inspect the native thread.",true,threadId,null,"Cloud event stream not understood"));
-        if(code!==0)return finish(new CliFailure("uncertain","Codex Cloud command failed after launch; work may have been submitted. Inspect the native thread before retrying.",true,threadId,null,cloudFailureCategory(stderr)));
+        if(code!==0){
+          const category=cloudFailureCategory(said);
+          if(category===UNCLASSIFIED)console.error("Codex CLI failed for a reason this service does not know (thread "+(spec.threadId??threadId??"not named")+", exit "+code+"), redacted: "+failureClue(said));
+          return finish(new CliFailure("uncertain","Codex Cloud command failed after launch; work may have been submitted. Inspect the native thread before retrying.",true,threadId,null,category));
+        }
         finish(null,{exitCode:code});
       });
     });
