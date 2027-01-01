@@ -2,13 +2,12 @@
 // from the configured ones, and used only by a start that names one. What was
 // made is in the store, so a start in it needs no call of chatgpt-environments.
 import {createHash,randomUUID} from "node:crypto";
-import {BackendFailure,environmentSpec,GITHUB_REPO,Refusal,setupWithChecks,SignedOut} from "@kaperkunde/agent-sessions";
+import {BackendFailure,environmentSpec,Refusal,setupWithChecks,SignedOut} from "@kaperkunde/agent-sessions";
 import {sessionTools} from "@kaperkunde/agent-sessions/mcp";
 import {defineTool,ok} from "@kaperkunde/mcp";
 import {z} from "zod";
 import {CallRefused,ChatGptEnvironments,PublicationFailed} from "./chatgpt-environments.mjs";
 
-const MAX_REPOS=10;
 /** Answers carry the native id without its account part, which the shared contract's ids cannot hold. */
 const localId=native=>native.slice(native.indexOf("~")+1);
 const view=e=>({id:e.id,name:e.name,kind:"codex_cloud"});
@@ -63,7 +62,9 @@ export class CloudEnvironments{
   const repos=await Promise.all(there.repositories.map(async r=>({repo:await this.api.repositoryName(r.repository_id),branch:r.ref.replace(/^refs\/heads\//,"")})));
   return {id,nativeId:there.id,name:there.name,repos};
  }
- create(spec,repos=[]){return this.#serial(async()=>{
+ create({repos=[],...spec}){return this.#serial(async()=>{
+  // Each is checked out under its own name.
+  if(new Set(repos.map(r=>r.toLowerCase().split("/")[1])).size!==repos.length)throw new Refusal("Two of the repositories have the same name, so they cannot be checked out beside each other: make an environment for each.");
   await this.#signedIn();
   const lower=spec.name.toLowerCase(),slot="name:"+lower,asked=createHash("sha256").update(JSON.stringify([spec,repos.map(r=>r.toLowerCase())])).digest("hex");
   let entry=this.made[slot],config;
@@ -152,28 +153,13 @@ export class CloudEnvironments{
 }
 
 const WIDENS="This gives Codex sessions network access they do not have by default: have the owner approve it each time (suggested level: ask), and name every host. Only the hosts named are added, never all internet access.";
-/**
- * create_environment with the repositories an environment checks out, which
- * the shared tool has no argument for yet: a saved Codex environment brings its
- * own, as the CLI sends none beside --env. Else it is the shared tool.
- */
+/** What the owner is asked about before create_environment: said with the shared tool. */
+export const CREATE_NOTE=WIDENS+" It is published at once, private to the account, and start_session takes its id. A start in it names one of its repos; without any, it takes only starts without a repository. It uses calls OpenAI does not document, and says so when they stop working.";
+/** What Codex has beyond the shared tools: other hosts for an environment made here. */
 export function environmentTools(cloud,backend){
  if(!cloud)return [];
- const shared=sessionTools({...backend,environments:{...backend.environments,async create(){}},notes:{...backend.notes,create_environment:WIDENS+" It is published at once, private to the account, and start_session takes its id. It uses calls OpenAI does not document, and says so when they stop working."}}).find(t=>t.name==="create_environment");
- const hosts=shared.input.shape;
+ const shared=sessionTools(backend).find(t=>t.name==="create_environment"),hosts=shared.input.shape;
  return [
-  defineTool({
-   name:shared.name,title:shared.title,description:shared.description,output:shared.output,annotations:shared.annotations,
-   input:shared.input.extend({repos:z.array(z.string().max(140)).max(MAX_REPOS).default([]).describe("The GitHub repositories it checks out, as owner/name, each on its default branch. A start in it names one of them; without any, it takes only starts without a repository.")}),
-   async run(a){
-    const spec=environmentSpec({name:a.name,setupScript:a.setup_script,toolchain:a.toolchain,defaultHosts:a.default_hosts,allowedHosts:a.allowed_hosts});
-    for(const r of a.repos)if(!GITHUB_REPO.test(r))throw new Refusal("repos holds GitHub repositories as owner/name.");
-    const repos=[...new Map(a.repos.map(r=>[r.toLowerCase(),r])).values()];
-    // Each is checked out under its own name.
-    if(new Set(repos.map(r=>r.toLowerCase().split("/")[1])).size!==repos.length)throw new Refusal("Two of the repositories have the same name, so they cannot be checked out beside each other: make an environment for each.");
-    return ok(await cloud.create(spec,repos));
-   },
-  }),
   defineTool({
    name:"set_environment_hosts",title:"Change a Codex cloud environment's hosts",
    description:"Replace the hosts an environment made with create_environment reaches, and publish it again. New sessions in it get the change. "+WIDENS,

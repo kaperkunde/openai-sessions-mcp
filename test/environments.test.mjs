@@ -3,7 +3,7 @@ import {mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,test,vi} from "vitest";
-import {callSessionTool} from "@kaperkunde/agent-sessions/mcp";
+import {callSessionTool,sessionTools} from "@kaperkunde/agent-sessions/mcp";
 import {planFixture} from "./usage-fixture.mjs";
 import {codexBackend} from "../src/backend.mjs";
 import {ChatGptEnvironments} from "../src/chatgpt-environments.mjs";
@@ -77,7 +77,7 @@ async function service({openai=openAi(),token=TOKEN,store=new Store(),configured
   async run(spec,emit){cloudCommand(spec);cli.runs.push(spec);emit({type:"thread.started",thread_id:thread});await new Promise(()=>{});}};
  const cloud=new CloudEnvironments({cli,store,api:new ChatGptEnvironments({cli,request:openai.request,waitMs:1000,pollMs:1}),waitMs:20,pollMs:1});
  const provider=new Provider({cli,environments:configured,store,cloud}),backend=codexBackend(provider);
- const tools=environmentTools(cloud,backend);
+ const tools=[...sessionTools(backend),...environmentTools(cloud,backend)];
  const call=(name,args)=>callSessionTool(tools,name,args);
  return {openai,cli,cloud,provider,backend,tools,store,call,
   async ok(name,args){const r=await call(name,args);assert.ok(!r.isError,r.content[0].text);return r.structuredContent;},
@@ -188,9 +188,9 @@ test("hosts of one made here are replaced and published again; others and foreig
  config.draft={id:"theirs",base_version_id:"v3",revision:4,network_policy:config.network_policy};
  assert.match(await s.refused("set_environment_hosts",{environment_id:environment.id,allowed_hosts:[]}),/not published.*Nothing was changed/);
  assert.match(await s.refused("set_environment_hosts",{environment_id:"asenvcfg_9",allowed_hosts:[]}),/Only an environment this service made/);
- const write=s.tools.map(t=>[t.name,t.annotations.readOnlyHint]);
- assert.deepEqual(write,[["create_environment",false],["set_environment_hosts",false]]);
- for(const t of s.tools)assert.match(t.description,/network access they do not have by default.*suggested level: ask/);
+ const widening=s.tools.filter(t=>/_environment(_hosts)?$/.test(t.name));
+ assert.deepEqual(widening.map(t=>[t.name,t.annotations.readOnlyHint]),[["create_environment",false],["set_environment_hosts",false]]);
+ for(const t of widening)assert.match(t.description,/network access they do not have by default.*suggested level: ask/);
 });
 
 test("the account's saved environments are listed and started in; a failing list leaves the others",async()=>{

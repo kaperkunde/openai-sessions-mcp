@@ -9,7 +9,7 @@ import {CodexSignIn} from "../src/signin.mjs";
 export function fakeService(){
  // A turn the backend starts is taken by Cloud and then keeps running.
  const cli={async auth(){},async planUsage(){return planFixture();},async run(spec,emit){emit({type:"thread.started",thread_id:spec.threadId??randomUUID()});await new Promise(()=>{});}};
- const provider=new Provider({cli,environments:[{id:"saved_test",repo:"kaperkunde/pcp",branch:"main"}]});
+ const provider=new Provider({cli,environments:[{id:"saved_test",repo:"kaperkunde/pcp",branch:"main"}],cloud:{async list(){return [];},async find(){return null;},async create(){throw Error("Not staged");}}});
  const backend=codexBackend(provider,{signin:new CodexSignIn({cli})});
  const current=id=>{const s=provider.session(id);return [s,provider.task(s.lastTask),s.turn];};
  return {provider,cli,harness:{

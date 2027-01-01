@@ -33,8 +33,8 @@ class Fake{
   emit({type:"turn.completed"});
  }
 }
-async function connected(cli,envs=environments){
- const provider=new Provider({cli,environments:envs});
+async function connected(cli,envs=environments,cloud=null){
+ const provider=new Provider({cli,environments:envs,cloud});
  const server=createServer({provider,token:"test-token",publicUrl:"http://example.test/a2a"});
  await new Promise(r=>server.listen(0,"127.0.0.1",r));
  const url=new URL("http://127.0.0.1:"+server.address().port+"/mcp");
@@ -65,6 +65,18 @@ test("/mcp needs the bearer and serves only what Codex has, reads apart from wri
   assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","usage.plan","rename","signin","optional_repo"]);
   const usage=await m.ok("plan_usage");assert.equal(usage.five_hour.used_percent,12);assert.equal(usage.weekly[0].key,"seven_day");assert.equal(usage.extra_usage.enabled,false);
   assert.deepEqual((await m.ok("list_environments")).environments,[{id:"saved_test",name:"owner/repo@main",kind:"codex_cloud"},{id:"codex_default",name:"Default Cloud project (repository default branch)",kind:"codex_cloud"}]);
+ }finally{await m.close();}
+});
+
+test("a service that makes environments says so, and hands the shared tool's repositories on",async()=>{
+ const asked=[],environment={id:"asenvcfg_1",name:"Tools",kind:"codex_cloud"};
+ const m=await connected(new Fake(),environments,{async list(){return [];},async create(spec){asked.push(spec);return {environment,created:true,note:"Made."};}});
+ try{
+  const info=await m.ok("provider_info"),names=(await m.client.listTools()).tools.map(t=>t.name);
+  assert.ok(info.capabilities.includes("environments.create"));assert.equal(info.limits.environment_repos,10);
+  assert.deepEqual(names.filter(n=>/_environment(_hosts)?$/.test(n)),["create_environment","set_environment_hosts"]);
+  assert.deepEqual((await m.ok("create_environment",{name:"Tools",repos:["owner/app","Owner/App"],allowed_hosts:["api.example.com"]})).environment,environment);
+  assert.deepEqual([asked[0].repos,asked[0].network],[["owner/app"],{defaultHosts:true,allowedHosts:["api.example.com"]}]);
  }finally{await m.close();}
 });
 

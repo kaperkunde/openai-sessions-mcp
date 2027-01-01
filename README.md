@@ -2,7 +2,7 @@
 
 An [Agent Sessions](https://github.com/kaperkunde/common-public/tree/main/packages/agent-sessions)
 provider with an OpenAI **managed Codex Cloud** backend, using the shared
-Agent Sessions 0.6.0 library. It serves:
+Agent Sessions 0.7.0 library. It serves:
 
 - **MCP** (Streamable HTTP) at `/mcp`, the way PCP and Kaido use it: one tool
   per job, so reads and writes are gated apart.
@@ -16,7 +16,7 @@ Both are behind the same bearer token and share one session store.
 
 | Tool | Tier | What Codex does |
 | --- | --- | --- |
-| `provider_info` | read | `codex_cloud`; capabilities `environments`, `usage.plan`, `rename`, `signin`, `optional_repo`; `extra_repos` limit 0 |
+| `provider_info` | read | `codex_cloud`; capabilities `environments`, `environments.create`, `usage.plan`, `rename`, `signin`, `optional_repo`; limits `extra_repos` 0 and `environment_repos` 10 |
 | `list_sessions` | read | Only sessions started through this service |
 | `get_session` | read | Last observed, not a live Cloud poll; `branch` is the branch the session pushed, compared on GitHub ([below](#the-branch-a-session-pushed)) |
 | `session_status` | read | State, events and replies of those sessions |
@@ -172,8 +172,6 @@ answer names them.
 - The name is its key: one of that name that is there is answered as it is, with
   `created: false`. When an answer was lost, ask for the same again: it goes on
   with the one it began. `set_environment_hosts` changes only those made here.
-- `provider_info` does not name the capability `environments.create` yet: the
-  shared package's entry for Codex has to have it first.
 
 OpenAI documents all this only for its web and desktop app. So the service makes
 the calls that app makes, with the Codex CLI's own ChatGPT sign-in and no other
