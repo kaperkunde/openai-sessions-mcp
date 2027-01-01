@@ -2,7 +2,7 @@
 
 An [Agent Sessions](https://github.com/kaperkunde/common-public/tree/main/packages/agent-sessions)
 provider with an OpenAI **managed Codex Cloud** backend, using the shared
-Agent Sessions 0.6.0 library. It serves:
+Agent Sessions 0.7.0 library. It serves:
 
 - **MCP** (Streamable HTTP) at `/mcp`, the way PCP and Kaido use it: one tool
   per job, so reads and writes are gated apart.
@@ -16,7 +16,7 @@ Both are behind the same bearer token and share one session store.
 
 | Tool | Tier | What Codex does |
 | --- | --- | --- |
-| `provider_info` | read | `codex_cloud`; capabilities `environments`, `usage.plan`, `rename`, `signin`, `optional_repo`; `extra_repos` limit 0 |
+| `provider_info` | read | `codex_cloud`; capabilities `environments`, `environments.create`, `usage.plan`, `rename`, `signin`, `optional_repo`; limits `extra_repos` 0 and `environment_repos` 10 |
 | `list_sessions` | read | Only sessions started through this service |
 | `get_session` | read | Last observed, not a live Cloud poll; `branch` is the branch the session pushed, compared on GitHub ([below](#the-branch-a-session-pushed)) |
 | `session_status` | read | State, events and replies of those sessions |
@@ -204,8 +204,6 @@ answer names them.
 - The name is its key: one of that name that is there is answered as it is, with
   `created: false`. When an answer was lost, ask for the same again: it goes on
   with the one it began. `set_environment_hosts` changes only those made here.
-- `provider_info` does not name the capability `environments.create` yet: the
-  shared package's entry for Codex has to have it first.
 
 OpenAI documents all this only for its web and desktop app. So the service makes
 the calls that app makes, with the Codex CLI's own ChatGPT sign-in and no other
@@ -213,15 +211,19 @@ credential. They are all in `src/chatgpt-environments.mjs`:
 
 | Step | Call to `https://chatgpt.com` |
 | --- | --- |
-| List | `GET /api/codex-cloud/v1/environment-configs?scope=user\|workspace&limit=100&omitDraft=true` |
+| List | `GET /api/codex-cloud/v1/environment-configs?scope=user\|workspace\|shared&limit=100&omitDraft=true` |
+| Look up the GitHub connection | `GET /backend-api/aip/connectors/{connector}/link`, for the repositories' `github_link_id` |
 | Look up a repository | `GET /backend-api/wham/github/repositories/search/all-installations`, or `/backend-api/wham/github/repositories/{id}` |
 | Make | `POST /api/codex-cloud/v1/environment-configs` with `start_onboarding: false`, so no setup chat spends the allowance |
 | Read | `GET /api/codex-cloud/v1/environment-configs/{id}` |
 | Save the hosts | `PATCH /api/codex-cloud/v1/environment-configs/{id}/draft` |
-| Publish | `POST /api/codex-cloud/v1/environment-configs/{id}/draft/approve` |
+| Publish the first time | `POST /api/codex-cloud/v1/environment-configs/{id}/drafts/{draft}/approve/begin`, then `GET /api/codex-cloud/v1/environment-operations/{operation}` until it succeeded |
+| Publish again | `POST /api/codex-cloud/grpc` with the method `ApproveConfigDraft` |
 
-Their form was read on 1 January 2027 from the client code that chatgpt.com
-serves to anybody; none was tried with a signed-in account. When OpenAI changes
+Their form is the one seen on 1 January 2027 in the signed-in web app and in the
+client code that chatgpt.com serves to anybody. Not tried yet: whether OpenAI
+takes them with the Codex CLI's sign-in, and whether a new environment can be
+published without the setup chat the web app starts. When OpenAI changes
 or refuses one, the tool says which step failed and that other sessions are not
 affected. `list_environments` then leaves the account's own out, and the
 service's log says so. Starting in one made here needs none of these calls;

@@ -12,7 +12,7 @@
     "start": "node src/server.mjs"
   },
   "dependencies": {
-    "@kaperkunde/agent-sessions": "0.6.0",
+    "@kaperkunde/agent-sessions": "0.7.0",
     "@kaperkunde/mcp": "0.7.0",
     "@modelcontextprotocol/server": "2.6.0",
     "zod": "4.6.7"

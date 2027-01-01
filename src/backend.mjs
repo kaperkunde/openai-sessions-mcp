@@ -6,6 +6,7 @@
 // the title kept here: only Codex's interactive UI can rename the Cloud thread.
 import {randomUUID} from "node:crypto";
 import {BackendFailure,markStarted,Refusal,SignedOut} from "@kaperkunde/agent-sessions";
+import {CREATE_NOTE} from "./environments.mjs";
 import {UNVERIFIED_ALLOWANCE,sessionUrl,DEFAULT_NOTE,NO_REPO_NOTE,LIST_NOTE,S,VERSION} from "./provider.mjs";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -44,6 +45,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
   // start answers an empty repos list: a session in the default Cloud environment without a project.
   optionalRepo:true,
   notes:{
+   create_environment:CREATE_NOTE,
    list_sessions:"These sessions cannot be deleted or archived from here: Codex cloud's CLI offers neither for a Cloud thread.",
    start_session:"Use an explicit saved environment for a specified branch. With no branch and no saved binding, Codex provisions the GitHub project in its default Cloud environment; repository access is checked by Codex. A named branch may use the default project only when GitHub confirms, immediately before launch, that it is the repository's default (a private repository needs the service's own read-only GitHub token for that; otherwise leave the branch out to start on the default); this is not a native pinned branch. No local repository is cloned. With repo left out, it runs in the default Cloud environment without a repository, and none can be attached to it later; leave branch and any saved environment out too. Each session on a repository is told to push to a branch of its own; get_session gives it as branch once GitHub shows it with changes, and null while nothing is known to be pushed; its pending_note says when that could not be checked, which does not mean that nothing was pushed.",
    send_message:"Codex cloud takes a message only once the previous turn is confirmed complete. The exception is a session in state stalled: this service lost its turn (it restarted, or the turn ran for more than 12 hours) and cannot look it up again, or a later message failed or found the thread busy with another turn. Its pending_note says which. Check in Codex cloud that no turn is running, then send a message to go on in the same thread. A session that a usage limit stopped takes a message after the reset. Its pending_note says whether this service goes on with it by itself then, also with a message refused for the limit: do not send that one again.",
@@ -86,7 +88,7 @@ export function codexBackend(provider,{signin,startWaitMs=60000}={}){
    return {sessionId:s.id,url:sessionUrl(s.threadId),title:s.title,environmentId:env.id,launchId:null,repos:target?[env.repo]:[],connectors:[],listed:true,note:[note,target?null:NO_REPO_NOTE,env.projectDefaultVerified?DEFAULT_NOTE:null].filter(Boolean).join(" ")||null};
   },
   titles:{async set(id,title){provider.rename(provider.session(id),title);}},
-  environments:{async list(limit){return provider.environmentList(limit);}},
+  environments:{async list(limit){return provider.environmentList(limit);},...(provider.cloud?{repos:true,create:spec=>provider.cloud.create(spec)}:{})},
   usage:{async plan(){try{return await provider.cli.planUsage();}catch{throw new BackendFailure("Cannot verify included ChatGPT plan usage; no usable allowance is reported.");}}},
  };
  if(signin)backend.signin=signin;
