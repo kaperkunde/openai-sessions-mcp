@@ -217,15 +217,16 @@ credential. They are all in `src/chatgpt-environments.mjs`:
 | Make | `POST /api/codex-cloud/v1/environment-configs` with `start_onboarding: false`, so no setup chat spends the allowance |
 | Read | `GET /api/codex-cloud/v1/environment-configs/{id}` |
 | Save the hosts | `PATCH /api/codex-cloud/v1/environment-configs/{id}/draft` |
-| Publish the first time | `POST /api/codex-cloud/v1/environment-configs/{id}/drafts/{draft}/approve/begin`, then `GET /api/codex-cloud/v1/environment-operations/{operation}` until it succeeded |
+| Publish the first time | `POST /api/codex-cloud/v1/environment-configs/{id}/draft/approve` |
+| The same, when a setup chat in ChatGPT has made its container | `POST /api/codex-cloud/v1/environment-configs/{id}/draft/approve/begin`, then `GET /api/codex-cloud/v1/environment-operations/{operation}` until it succeeded |
 | Publish again | `POST /api/codex-cloud/grpc` with the method `ApproveConfigDraft` |
 
 Their form is the one seen on 1 January 2027 in the signed-in web app and in the
-client code that chatgpt.com serves to anybody. Not tried yet: whether OpenAI
-takes them with the Codex CLI's sign-in, and whether a new environment can be
-published without the setup chat the web app starts. When OpenAI changes
-or refuses one, the tool says which step failed and that other sessions are not
-affected. `list_environments` then leaves the account's own out, and the
+client code that chatgpt.com serves to anybody. OpenAI takes the calls up to
+saving the hosts with the Codex CLI's sign-in. Not tried yet: the calls that
+publish. The two for a first time are known from the client code only. When
+OpenAI changes or refuses one, the tool says which step failed and that other
+sessions are not affected. `list_environments` then leaves the account's own out, and the
 service's log says so. Starting in one made here needs none of these calls;
 starting in another saved one of the account looks it up first.
 

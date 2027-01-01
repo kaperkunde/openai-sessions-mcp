@@ -128,11 +128,12 @@ export class CloudEnvironments{
   }
   return config;
  }
- /** The key is kept before the call, so that asking again goes on with a publication under way. */
+ /** With a container it takes a while: the key is kept before the call, so that asking again goes on with a publication under way. */
  async #publishFirst(entry,config){
+  if(!config.environment_id)return this.api.publishFirst(config);
   const {id,revision}=config.draft;
   if(entry.approval?.draftId!==id||entry.approval.revision!==revision){entry.approval={draftId:id,revision,key:randomUUID()};this.store.save();}
-  try{return await this.api.publishFirst(config,entry.approval.key);}
+  try{return await this.api.publishFirstWithContainer(config,entry.approval.key);}
   catch(e){if(e instanceof PublicationFailed){delete entry.approval;this.store.save();}throw e;}
  }
  setHosts(id,network){return this.#serial(async()=>{

@@ -2,9 +2,8 @@
 // documents making and publishing a Cloud environment only in its web and
 // desktop app, so these are the calls that app itself makes, as seen in the
 // signed-in web app and in the client code chatgpt.com serves to anybody
-// (1 January 2027), not guessed. Whether they take the Codex CLI's sign-in was
-// not tried. They can change without notice: then each fails with a message
-// that says so, and sessions go on without them.
+// (1 January 2027), not guessed. They can change without notice: then each
+// fails with a message that says so, and sessions go on without them.
 //
 // Only the ChatGPT sign-in the Codex CLI keeps is used, as the CLI's own file
 // has it. No token, account or answer text leaves here, in an error or a log;
@@ -34,6 +33,8 @@ const Checkouts=z.array(z.object({repository_id:z.string().min(1),ref:z.string()
 const Config=z.object({
  id:Id,name:z.string(),version_id:z.string().min(1),version_revision:z.number().int().positive().optional(),
  status:z.string(),latest_ready_version_id:z.string().nullish(),network_policy:Policy,
+ /** The running environment behind it, as a setup chat makes: the app publishes one with it in another way. */
+ environment_id:z.string().min(1).nullish(),
  draft:z.object({id:z.string().min(1),base_version_id:z.string().min(1),revision:z.number().int().nonnegative(),network_policy:Policy}).nullish(),
 });
 const Page=z.object({data:z.array(z.object({id:z.string().min(1),name:z.string(),version_revision:z.number().optional(),repositories:Checkouts})),next_cursor:z.string().nullish()});
@@ -114,9 +115,18 @@ export class ChatGptEnvironments{
  saveDraft(config,changes){
   return this.#call("save the environment's draft","PATCH",CONFIGS+"/"+encodeURIComponent(config.id)+"/draft",Config,{body:{base_version_id:config.version_id,...(config.draft?{expected_revision:config.draft.revision}:{}),update_container:false,...changes}});
  }
- /** Publishes the draft of one never published, and waits for it. The same key never begins a second publication. */
- async publishFirst(config,key){
-  let operation=await this.#call("publish the environment","POST",CONFIGS+"/"+encodeURIComponent(config.id)+"/drafts/"+encodeURIComponent(config.draft.id)+"/approve/begin",Operation,{body:{expected_revision:config.draft.revision,idempotency_key:key}});
+ /** Publishes the saved draft of one never published that has no container, as create leaves it. */
+ async publishFirst(config){
+  await this.#call("publish the environment","POST",CONFIGS+"/"+encodeURIComponent(config.id)+"/draft/approve",z.looseObject({}),{body:{expected_revision:config.draft.revision},timeoutMs:120000});
+  return this.get(config.id);
+ }
+ /**
+  * The same for one whose owner had a setup chat make a container, which OpenAI then saves too: waits for that.
+  * The saved draft is the config's own, so its id is not in the address: /drafts/{id} is only for a setup chat's draft.
+  * The same key never begins a second publication.
+  */
+ async publishFirstWithContainer(config,key){
+  let operation=await this.#call("publish the environment","POST",CONFIGS+"/"+encodeURIComponent(config.id)+"/draft/approve/begin",Operation,{body:{expected_revision:config.draft.revision,idempotency_key:key}});
   const until=Date.now()+this.waitMs;
   while(operation.state!=="SUCCEEDED"){
    if(operation.state==="FAILED")throw new PublicationFailed(operation.failure?.code);
