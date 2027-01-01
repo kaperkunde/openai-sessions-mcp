@@ -112,6 +112,12 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           unset GHCR_TOKEN
           docker push "$image:sha-$GITHUB_SHA"
+          # GHCR can answer "not found" for a moment after a push. If it stays
+          # so, the release below fails and says why.
+          for _ in {1..30}; do
+            if docker buildx imagetools inspect "$image:sha-$GITHUB_SHA" >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
           # Moves latest and pcp-service only after the published definition was
           # read back and its image installed on an empty volume.
           npx --no-install kk-service-release --image "$image:sha-$GITHUB_SHA" \
