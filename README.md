@@ -2,7 +2,7 @@
 
 An [Agent Sessions](https://github.com/kaperkunde/common-public/tree/main/packages/agent-sessions)
 provider with an OpenAI **managed Codex Cloud** backend, using the shared
-Agent Sessions 0.5.1 library. It serves:
+Agent Sessions 0.6.0 library. It serves:
 
 - **MCP** (Streamable HTTP) at `/mcp`, the way PCP and Kaido use it: one tool
   per job, so reads and writes are gated apart.
@@ -248,7 +248,7 @@ nothing is submitted. `/openapi.json` and `/auth/status` remain for older setups
 
 ## Limitations
 
-No prompt answering, side questions, archive, compact, commands,
+No prompt answering, side questions, archive, delete, compact, commands,
 models or token usage: Codex Cloud's CLI offers none of them, so the tools are not
 served and the A2A methods answer method-not-found. Environments cannot be
 read or changed. Sessions and events are only what this service observed
@@ -257,6 +257,11 @@ while the CLI was attached.
 A rename changes only the title kept here, the one `start_session` set. Codex
 Cloud itself can rename a thread, but in CLI 0.180.0 only the interactive UI
 sends that: `exec` has no option for it, and `app-server` refuses `--cloud`.
+
+A session cannot be deleted or archived from here. CLI 0.180.0 has `delete` and
+`archive` commands, but only for sessions saved on the machine it runs on: both
+refuse `--cloud`. Forgetting the record kept here would leave the thread in Codex
+Cloud, so that is not offered as a deletion.
 
 ### Environment provisioning design
 

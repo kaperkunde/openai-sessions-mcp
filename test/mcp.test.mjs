@@ -61,6 +61,7 @@ test("/mcp needs the bearer and serves only what Codex has, reads apart from wri
    ["start_session",false],["send_message",false],["interrupt_session",false],
    ["list_environments",true],["plan_usage",true],["rename_session",false],["login_status",true],["login_start",false],["login_finish",false],["setup_status",true],
   ]);
+  assert.match(tools.find(t=>t.name==="list_sessions").description,/cannot be deleted or archived from here/);
   assert.deepEqual((await m.ok("provider_info")).capabilities,["environments","usage.plan","rename","signin","optional_repo"]);
   const usage=await m.ok("plan_usage");assert.equal(usage.five_hour.used_percent,12);assert.equal(usage.weekly[0].key,"seven_day");assert.equal(usage.extra_usage.enabled,false);
   assert.deepEqual((await m.ok("list_environments")).environments,[{id:"saved_test",name:"owner/repo@main",kind:"codex_cloud"},{id:"codex_default",name:"Default Cloud project (repository default branch)",kind:"codex_cloud"}]);
