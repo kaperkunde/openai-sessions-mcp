@@ -37,6 +37,9 @@ if(prompt==="native"){console.error("Cloud thread "+thread+" is waiting for appr
 if(prompt==="uncertain"){console.error("Check Cloud thread "+thread+" (message m) before retrying submission");process.exit(1);}
 if(prompt==="busy"){console.error("Error: remote thread already has an active turn");process.exit(1);}
 if(prompt==="busy-event"){console.log(JSON.stringify({type:"error",message:"thread already has an active or pending turn"}));process.exit(1);}
+if(prompt==="limit"){console.error("Error: You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:45 PM.");process.exit(1);}
+if(prompt==="limit-event"){console.log(JSON.stringify({type:"turn.failed",error:{message:"You've hit your usage limit. Try again later."}}));process.exit(0);}
+if(prompt==="limit-warning"){console.error("You have less than 10% of your usage limit left.\nError: connection closed");process.exit(1);}
 if(prompt==="odd"){console.error("Error: widget stopped for 'synthetic quoted' owner/repo synthetic-secret-marker");process.exit(1);}
 const emit=x=>console.log(JSON.stringify(x));
 emit({type:"thread.started",thread_id:thread});

@@ -14,6 +14,12 @@ function configured(text){
  if(!validEnvironments(list))throw new SetupError('SESSIONS_ENVIRONMENTS_JSON is not a list of saved environments, like [{"id":"ENVIRONMENT_ID","repo":"owner/name","branch":"main"}]. Correct it, or leave it empty: none is needed.');
  return list;
 }
+/** SESSIONS_WAKE_AFTER_LIMIT: on, unless it is turned off. */
+function wakeAfterLimit(text){
+ const value=text?.trim().toLowerCase()||"on";
+ if(!["on","off"].includes(value))throw new SetupError("SESSIONS_WAKE_AFTER_LIMIT is on or off. Leave it empty for on.");
+ return value==="on";
+}
 export function setup(env=process.env) {
  const data=resolve(env.SESSIONS_DATA_DIR??"/data");
  const home=join(data,"codex"), state=join(data,"state"), configPath=join(data,"config.json");
@@ -22,7 +28,7 @@ export function setup(env=process.env) {
   catch{throw new SetupError("The data volume cannot be written by the service's user. Mount a named volume at /data, owned by that user.");}
  }
  // Read before anything is written: a list that cannot be used never gets onto the volume.
- const list=configured(env.SESSIONS_ENVIRONMENTS_JSON);
+ const list=configured(env.SESSIONS_ENVIRONMENTS_JSON),wakes=wakeAfterLimit(env.SESSIONS_WAKE_AFTER_LIMIT);
  let config;
  try {config=JSON.parse(readFileSync(configPath,"utf8"));}
  catch(e) {
@@ -38,7 +44,7 @@ export function setup(env=process.env) {
  if(!Number.isInteger(port)||port<1||port>65535)throw Error("Invalid port");
  // Any host-specific publish URL is explicit. No arbitrary changes to data locations.
  return {codexHome:home,stateFile:join(state,"tasks.json"),cwd:state,
-  codexBinary:env.SESSIONS_CODEX_BINARY??"codex",environments:config.environments,
+  codexBinary:env.SESSIONS_CODEX_BINARY??"codex",environments:config.environments,wakeAfterLimit:wakes,
   port,host:env.SESSIONS_BIND??"0.0.0.0",allowRemote:true,
   publicUrl:env.SESSIONS_PUBLIC_URL??"http://127.0.0.1:"+port+"/a2a"};
 }

@@ -4,7 +4,8 @@ import {spawn} from "node:child_process";
 import {StringDecoder} from "node:string_decoder";
 const UNAVAILABLE="Cannot verify included ChatGPT plan usage; no usable allowance is reported.";
 export class UsageUnavailable extends Error{
- constructor(){super(UNAVAILABLE);}
+ /** plan: what was read, where it was a plan that does not admit a turn. */
+ constructor(plan=null){super(UNAVAILABLE);this.plan=plan;}
 }
 const unavailable=()=>new UsageUnavailable();
 const includedPlans=new Set(["free","go","plus","pro","prolite","promax","team","business","self_serve_business_prolite","enterprise","edu","edu_plus","edu_pro","sci","sci_plus"]);
@@ -40,7 +41,11 @@ export function admissible(plan,now=Date.now()){
 export async function requireIncludedUsage(cli,now=()=>Date.now()){
  let plan;
  try{plan=await cli.planUsage();}catch{throw unavailable();}
- if(!admissible(plan,now()))throw unavailable();
+ if(!admissible(plan,now()))throw new UsageUnavailable(plan);
+}
+/** When the last of the plan's windows that are used this far resets; null when none is. */
+export function fullUntil(plan,percent=100){
+ return [plan?.five_hour,...plan?.weekly??[]].filter(w=>w?.used_percent>=percent&&w.resets_at).map(w=>w.resets_at).sort((a,b)=>Date.parse(a)-Date.parse(b)).at(-1)??null;
 }
 export function readPlanUsage({binary,env,cwd},timeoutMs=15000,{refresh=false}={}){
  return new Promise((resolve,reject)=>{
