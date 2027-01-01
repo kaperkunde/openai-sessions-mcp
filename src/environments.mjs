@@ -6,7 +6,7 @@ import {BackendFailure,environmentSpec,GITHUB_REPO,Refusal,setupWithChecks,Signe
 import {sessionTools} from "@kaperkunde/agent-sessions/mcp";
 import {defineTool,ok} from "@kaperkunde/mcp";
 import {z} from "zod";
-import {CallRefused,ChatGptEnvironments} from "./chatgpt-environments.mjs";
+import {CallRefused,ChatGptEnvironments,PublicationFailed} from "./chatgpt-environments.mjs";
 
 const MAX_REPOS=10;
 /** Answers carry the native id without its account part, which the shared contract's ids cannot hold. */
@@ -27,13 +27,13 @@ function reach(policy){
  return [policy.presets?.length?"OpenAI's package manager preset (package registries and GitHub's downloads)":null,...policy.egress_rules.map(r=>r.host)].filter(Boolean).join(", ")||"nothing on the internet";
 }
 const published=config=>(config.version_revision??1)>1;
-const ready=config=>published(config)&&config.latest_ready_version_id!=null&&["ready","pending","failed"].includes(config.status);
+const ready=config=>published(config)&&config.latest_ready_version_id===config.version_id;
 
 export class CloudEnvironments{
  #last=Promise.resolve();
  constructor({cli,store,api=new ChatGptEnvironments({cli}),waitMs=60000,pollMs=3000}){
   this.cli=cli;this.store=store;this.api=api;this.waitMs=waitMs;this.pollMs=pollMs;
-  /** By "name:" and the name without case: {id,nativeId,name,key,asked,published,draftId,repos:[{repo,branch}]}. */
+  /** By "name:" and the name without case: {id,nativeId,name,key,asked,published,draftId,approval,repos:[{repo,branch}]}. */
   this.made=store.data.cloudEnvironments??={};
  }
  /** One at a time: two calls for one name make one environment. */
@@ -81,11 +81,12 @@ export class CloudEnvironments{
    entry=undefined;
   }
   if(!entry){
-   const same=(await this.api.list({workspace:false})).find(e=>e.name.trim().toLowerCase()===lower);
+   const same=(await this.api.list({shared:false})).find(e=>e.name.trim().toLowerCase()===lower);
    if(same)return this.#there({id:localId(same.id),name:same.name},await this.api.get(same.id));
   }
   if(!config){
-   const repositories=[];for(const repo of repos)repositories.push(await this.api.repository(repo));
+   const repositories=[],link=repos.length?await this.api.githubLink():null;
+   for(const repo of repos)repositories.push(await this.api.repository(repo,link));
    // Kept before the call: after a lost answer, the same key gives the same environment.
    entry??={name:spec.name,key:randomUUID(),asked,published:false};
    entry.repos=repos.map((repo,i)=>({repo,branch:repositories[i].ref}));
@@ -113,11 +114,11 @@ export class CloudEnvironments{
    entry.draftId=config.draft.id;this.store.save();
    if(!exactly(config.draft.network_policy,network))throw new BackendFailure("OpenAI saved other network access than was asked for, so the environment was not published. Look at it in ChatGPT (Settings > Codex Cloud > Environments).");
    const before=config.version_id;
-   config=await this.api.publish(config);
+   config=await (published(config)?this.api.publishAgain(config):this.#publishFirst(entry,config));
    if(config.version_id===before)throw new CallRefused("publish the environment",null);
   }
   if(!exactly(config.network_policy,network))throw new BackendFailure("The published environment has other network access than was asked for: its sessions reach "+reach(config.network_policy)+". Correct or delete it in ChatGPT (Settings > Codex Cloud > Environments).");
-  entry.published=true;delete entry.draftId;this.store.save();
+  entry.published=true;delete entry.draftId;delete entry.approval;this.store.save();
   // It is published whatever comes of this: only the note depends on it.
   const until=Date.now()+this.waitMs;
   while(!ready(config)&&Date.now()<until){
@@ -125,6 +126,13 @@ export class CloudEnvironments{
    try{config=await this.api.get(config.id);}catch{break;}
   }
   return config;
+ }
+ /** The key is kept before the call, so that asking again goes on with a publication under way. */
+ async #publishFirst(entry,config){
+  const {id,revision}=config.draft;
+  if(entry.approval?.draftId!==id||entry.approval.revision!==revision){entry.approval={draftId:id,revision,key:randomUUID()};this.store.save();}
+  try{return await this.api.publishFirst(config,entry.approval.key);}
+  catch(e){if(e instanceof PublicationFailed){delete entry.approval;this.store.save();}throw e;}
  }
  setHosts(id,network){return this.#serial(async()=>{
   await this.#signedIn();

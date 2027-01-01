@@ -181,15 +181,19 @@ credential. They are all in `src/chatgpt-environments.mjs`:
 
 | Step | Call to `https://chatgpt.com` |
 | --- | --- |
-| List | `GET /api/codex-cloud/v1/environment-configs?scope=user\|workspace&limit=100&omitDraft=true` |
+| List | `GET /api/codex-cloud/v1/environment-configs?scope=user\|workspace\|shared&limit=100&omitDraft=true` |
+| Look up the GitHub connection | `GET /backend-api/aip/connectors/{connector}/link`, for the repositories' `github_link_id` |
 | Look up a repository | `GET /backend-api/wham/github/repositories/search/all-installations`, or `/backend-api/wham/github/repositories/{id}` |
 | Make | `POST /api/codex-cloud/v1/environment-configs` with `start_onboarding: false`, so no setup chat spends the allowance |
 | Read | `GET /api/codex-cloud/v1/environment-configs/{id}` |
 | Save the hosts | `PATCH /api/codex-cloud/v1/environment-configs/{id}/draft` |
-| Publish | `POST /api/codex-cloud/v1/environment-configs/{id}/draft/approve` |
+| Publish the first time | `POST /api/codex-cloud/v1/environment-configs/{id}/drafts/{draft}/approve/begin`, then `GET /api/codex-cloud/v1/environment-operations/{operation}` until it succeeded |
+| Publish again | `POST /api/codex-cloud/grpc` with the method `ApproveConfigDraft` |
 
-Their form was read on 1 January 2027 from the client code that chatgpt.com
-serves to anybody; none was tried with a signed-in account. When OpenAI changes
+Their form is the one seen on 1 January 2027 in the signed-in web app and in the
+client code that chatgpt.com serves to anybody. Not tried yet: whether OpenAI
+takes them with the Codex CLI's sign-in, and whether a new environment can be
+published without the setup chat the web app starts. When OpenAI changes
 or refuses one, the tool says which step failed and that other sessions are not
 affected. `list_environments` then leaves the account's own out, and the
 service's log says so. Starting in one made here needs none of these calls;
