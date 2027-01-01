@@ -2,7 +2,7 @@
 
 An [Agent Sessions](https://github.com/kaperkunde/common-public/tree/main/packages/agent-sessions)
 provider with an OpenAI **managed Codex Cloud** backend, using the shared
-Agent Sessions 0.5.0 library. It serves:
+Agent Sessions 0.5.1 library. It serves:
 
 - **MCP** (Streamable HTTP) at `/mcp`, the way PCP and Kaido use it: one tool
   per job, so reads and writes are gated apart.
