@@ -22,9 +22,9 @@ function openAi(){
   Object.assign(config,{network_policy:config.draft.network_policy,draft:null,version_revision:config.version_revision+1});
   config.version_id="v"+config.version_revision;config.latest_ready_version_id=config.version_id;
  };
- const o={calls:[],configs:new Map(),keys:new Map(),operations:new Map(),link:{id:"link_1"},token:TOKEN,fail:null,
+ const o={calls:[],configs:new Map(),keys:new Map(),operations:new Map(),link:{id:"link_1"},token:TOKEN,fail:null,container:null,
   repos:[{id:"github-7",repository_full_name:"Owner/App",default_branch:"trunk"},{id:"github-8",repository_full_name:"owner/app-two",default_branch:"main"}],
-  add(c){const config={version_id:"v1",version_revision:1,status:"ready",latest_ready_version_id:null,repositories:[],draft:null,...c};o.configs.set(config.id,config);return config;},
+  add(c){const config={version_id:"v1",version_revision:1,status:"ready",latest_ready_version_id:null,environment_id:o.container,repositories:[],draft:null,...c};o.configs.set(config.id,config);return config;},
   async request(address,{method,headers,body}){
    const url=new URL(address),path=url.pathname,sent=body===undefined?undefined:JSON.parse(body);
    assert.equal(url.origin,"https://chatgpt.com");
@@ -58,7 +58,10 @@ function openAi(){
     assert.equal(sent.base_version_id,config.version_id);assert.equal(sent.expected_revision,config.draft?.revision);
     config.draft={id:"d1",base_version_id:config.version_id,revision:(config.draft?.revision??0)+1,network_policy:sent.network_policy};
    }else if(method==="POST"){
-    assert.ok(path.endsWith("/drafts/"+config.draft.id+"/approve/begin"));assert.strictEqual(sent.expected_revision,config.draft.revision);assert.equal(config.version_revision,1);
+    // The saved draft has no address by its id: that is for the draft of a setup chat.
+    if(!path.endsWith(config.environment_id?"/draft/approve/begin":"/draft/approve"))return answer({},404);
+    assert.strictEqual(sent.expected_revision,config.draft.revision);assert.equal(config.version_revision,1);
+    if(!config.environment_id){assert.deepEqual(Object.keys(sent),["expected_revision"]);approve(config);return answer(config);}
     const known=[...o.operations.values()].find(op=>op.key===sent.idempotency_key);
     if(known)return answer(known);
     const op={id:"op_"+(o.operations.size+1),kind:"APPROVE_ENVIRONMENT_CONFIG_DRAFT",environment_id:"env",state:"PENDING",key:sent.idempotency_key,config:config.id};
@@ -97,8 +100,7 @@ test("an environment is made, limited to the named hosts, published, and started
  assert.deepEqual(body,{name:"Tools",repositories:[{github_link_id:"link_1",repository_id:"github-7",ref:"trunk",mount_path:"App"}],network_policy:policy,share_settings:"private",start_onboarding:false});
  const one=CONFIGS+"/acct~asenvcfg_1";
  assert.deepEqual(writes.slice(1).map(c=>[c.method,decodeURIComponent(c.path),c.sent]),[
-  ["PATCH",one+"/draft",{base_version_id:"v1",update_container:false,network_policy:policy}],["POST",one+"/drafts/d1/approve/begin",{expected_revision:1,idempotency_key:writes[2].sent.idempotency_key}]]);
- assert.ok(writes[2].sent.idempotency_key);
+  ["PATCH",one+"/draft",{base_version_id:"v1",update_container:false,network_policy:policy}],["POST",one+"/draft/approve",{expected_revision:1}]]);
  // OpenAI's calls are all gone now: a start in it still works, and so does every other one.
  s.openai.fail=()=>new Response("",{status:500});
  const before=s.openai.calls.length;
@@ -132,7 +134,7 @@ test("a lost answer is taken up again, also by a service started anew",async()=>
  // OpenAI makes it, and the answer is lost; then publishing fails.
  openai.fail=async c=>{if(c.method==="POST"&&c.path===CONFIGS){openai.fail=null;await openai.request("https://chatgpt.com"+CONFIGS,{method:"POST",headers:{authorization:"Bearer "+TOKEN,"chatgpt-account-id":"acct"},body:JSON.stringify(c.sent)});throw new TypeError("socket");}};
  assert.match(await s.refused("create_environment",ASKED),/asking for the same again is safe/);
- openai.fail=c=>c.path.endsWith("/approve/begin")?new Response("private detail",{status:503}):null;
+ openai.fail=c=>c.path.endsWith("/draft/approve")?new Response("private detail",{status:503}):null;
  const said=await s.refused("create_environment",ASKED);
  assert.match(said,/publish the environment \(HTTP 503\).*Other sessions are not affected/);assert.ok(!said.includes("private detail"));
  await assert.rejects(s.start({repos:[{repo:"owner/app"}],environmentId:"asenvcfg_1"}),/not published yet/);
@@ -144,8 +146,19 @@ test("a lost answer is taken up again, also by a service started anew",async()=>
  assert.equal(openai.configs.size,1);
 });
 
-test("a publication under way is gone on with, and a failed one begun anew",async()=>{
- const s=await service(),begun=()=>s.openai.calls.filter(c=>c.path.endsWith("/approve/begin")).map(c=>c.sent.idempotency_key);
+test("a first publication OpenAI refuses is named and not sent another way, and one whose answer was lost is not sent twice",async()=>{
+ const s=await service(),sent=()=>s.openai.calls.filter(c=>c.path.includes("/approve")||c.path.endsWith("/grpc")||c.path.endsWith("/drafts")).length;
+ s.openai.fail=c=>c.path.endsWith("/draft/approve")?new Response("",{status:404}):null;
+ assert.match(await s.refused("create_environment",ASKED),/publish the environment \(HTTP 404\)/);assert.equal(sent(),1);
+ s.openai.fail=async c=>{if(c.path.endsWith("/draft/approve")){s.openai.fail=null;await s.openai.request("https://chatgpt.com"+c.path,{method:"POST",headers:{authorization:"Bearer "+TOKEN,"chatgpt-account-id":"acct"},body:JSON.stringify(c.sent)});throw new TypeError("socket");}};
+ assert.match(await s.refused("create_environment",ASKED),/asking for the same again is safe/);
+ const before=sent();
+ assert.equal((await s.ok("create_environment",ASKED)).created,true);
+ assert.equal(sent(),before);assert.equal(s.openai.configs.size,1);
+});
+
+test("with a container from a setup chat, a publication under way is gone on with, and a failed one begun anew",async()=>{
+ const s=await service();s.openai.container="env_1";const begun=()=>s.openai.calls.filter(c=>c.path.endsWith("/approve/begin")).map(c=>c.sent.idempotency_key);
  s.openai.fail=c=>c.path.startsWith(OPERATIONS)?new Response("",{status:502}):null;
  assert.match(await s.refused("create_environment",ASKED),/follow the environment's publication \(HTTP 502\)/);
  s.openai.fail=c=>c.path.startsWith(OPERATIONS)?new Response(JSON.stringify({id:"op_1",kind:"APPROVE_ENVIRONMENT_CONFIG_DRAFT",state:"FAILED",failure:{code:"APPROVAL_FAILED_BEFORE_SNAPSHOT",message:"private detail"}})):null;
@@ -169,7 +182,7 @@ test("nothing is published that allows more than was asked",async()=>{
   s.openai.fail=c=>c.method==="PATCH"?new Response(JSON.stringify({...s.openai.configs.get("acct~asenvcfg_1"),draft:{id:"d1",base_version_id:"v1",revision:1,network_policy:policy}})):null;
   assert.match(await s.refused("create_environment",ASKED),/other network access than was asked for, so the environment was not published/);
  }
- assert.ok(!s.openai.calls.some(c=>c.path.endsWith("/approve/begin")||c.path.endsWith("/grpc")));
+ assert.ok(!s.openai.calls.some(c=>c.path.includes("/approve")||c.path.endsWith("/grpc")));
 });
 
 test("bad asks never reach OpenAI's create",async()=>{
